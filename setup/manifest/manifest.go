@@ -26,10 +26,28 @@ type Manifest struct {
 }
 
 // Toolchain is the languages, SDKs, and agent-harness CLIs baked into the
-// Orca Host image. For this increment only languages are declared; each
-// language pins an exact version installed via mise.
+// Orca Host image. Languages install via mise with pinned versions, SDKs
+// install via dedicated installers with pinned versions, harnesses install via
+// package managers, and run passes arbitrary shell through to the image build.
 type Toolchain struct {
 	Languages map[string]string `yaml:"languages"`
+	SDKs      *SDKs             `yaml:"sdks"`
+	Harnesses map[string]string `yaml:"harnesses"`
+	Run       []string          `yaml:"run"`
+}
+
+// SDKs are the dedicated-installer SDKs baked into the Orca Host image. Flutter
+// pins a single release version; the Android SDK pins platforms and build-tools
+// installed via sdkmanager.
+type SDKs struct {
+	Flutter *string     `yaml:"flutter"`
+	Android *AndroidSDK `yaml:"android"`
+}
+
+// AndroidSDK is the Android SDK with its pinned platforms and build-tools.
+type AndroidSDK struct {
+	Platforms  []string `yaml:"platforms"`
+	BuildTools []string `yaml:"build-tools"`
 }
 
 // Configuration is the non-secret per-user settings (Git identity and dotfiles)
@@ -120,6 +138,22 @@ func validateToolchain(t *Toolchain) error {
 	if t == nil {
 		return nil
 	}
+	if err := validateLanguages(t); err != nil {
+		return err
+	}
+	if err := validateSDKs(t.SDKs); err != nil {
+		return err
+	}
+	if err := validateHarnesses(t); err != nil {
+		return err
+	}
+	if err := validateRun(t.Run); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateLanguages(t *Toolchain) error {
 	normalized := make(map[string]string, len(t.Languages))
 	for lang, version := range t.Languages {
 		lang = strings.TrimSpace(lang)
@@ -133,6 +167,90 @@ func validateToolchain(t *Toolchain) error {
 		normalized[lang] = version
 	}
 	t.Languages = normalized
+	return nil
+}
+
+func validateSDKs(s *SDKs) error {
+	if s == nil {
+		return nil
+	}
+	if s.Flutter != nil {
+		version := strings.TrimSpace(*s.Flutter)
+		if version == "" {
+			return errors.New(`host manifest "toolchain.sdks.flutter" has no pinned version`)
+		}
+		s.Flutter = &version
+	}
+	if err := validateAndroidSDK(s.Android); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateAndroidSDK(a *AndroidSDK) error {
+	if a == nil {
+		return nil
+	}
+	platforms := make([]string, 0, len(a.Platforms))
+	for _, p := range a.Platforms {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return errors.New(`host manifest "toolchain.sdks.android.platforms" contains an empty platform`)
+		}
+		platforms = append(platforms, p)
+	}
+	buildTools := make([]string, 0, len(a.BuildTools))
+	for _, b := range a.BuildTools {
+		b = strings.TrimSpace(b)
+		if b == "" {
+			return errors.New(`host manifest "toolchain.sdks.android.build-tools" contains an empty build-tool`)
+		}
+		buildTools = append(buildTools, b)
+	}
+	if len(platforms) == 0 && len(buildTools) == 0 {
+		return errors.New(`host manifest "toolchain.sdks.android" must declare at least one platform or build-tool`)
+	}
+	a.Platforms = platforms
+	a.BuildTools = buildTools
+	return nil
+}
+
+func validateHarnesses(t *Toolchain) error {
+	normalized := make(map[string]string, len(t.Harnesses))
+	for name, version := range t.Harnesses {
+		name = strings.TrimSpace(name)
+		version = strings.TrimSpace(version)
+		if name == "" {
+			return errors.New(`host manifest "toolchain.harnesses" contains a harness with an empty name`)
+		}
+		if !validHarnessName(name) {
+			return fmt.Errorf(`host manifest "toolchain.harnesses" contains unknown harness %q`, name)
+		}
+		if version == "" {
+			return fmt.Errorf(`host manifest "toolchain.harnesses.%s" has no version`, name)
+		}
+		normalized[name] = version
+	}
+	t.Harnesses = normalized
+	return nil
+}
+
+func validHarnessName(name string) bool {
+	switch name {
+	case "claude-code", "opencode":
+		return true
+	}
+	return false
+}
+
+func validateRun(run []string) error {
+	for i, step := range run {
+		step = strings.TrimSpace(step)
+		if step == "" {
+			return fmt.Errorf(`host manifest "toolchain.run" step %d is empty`, i)
+		}
+		run[i] = step
+	}
 	return nil
 }
 
@@ -194,26 +312,99 @@ func (p ConfigurationPlan) RenderScript() string {
 
 // ToolchainPlan returns the pure image build steps that realize this
 // Manifest's Toolchain. Languages install via mise with pinned versions and
-// download verification. It is empty when no languages are declared.
+// download verification; SDKs install via dedicated installers; harnesses
+// install via package managers; and run steps pass through verbatim. It is
+// empty when no toolchain sub-kinds are declared.
 func (m Manifest) ToolchainPlan() ToolchainPlan {
-	if m.Toolchain == nil || len(m.Toolchain.Languages) == 0 {
+	if m.Toolchain == nil {
 		return ToolchainPlan{}
 	}
 
-	langs := make([]string, 0, len(m.Toolchain.Languages))
-	for lang := range m.Toolchain.Languages {
-		langs = append(langs, lang)
-	}
-	sort.Strings(langs)
+	var steps []string
 
-	steps := make([]string, 0, len(langs)+2)
-	for _, lang := range langs {
-		steps = append(steps, "mise install "+lang+"@"+m.Toolchain.Languages[lang])
+	if len(m.Toolchain.Languages) > 0 {
+		langs := make([]string, 0, len(m.Toolchain.Languages))
+		for lang := range m.Toolchain.Languages {
+			langs = append(langs, lang)
+		}
+		sort.Strings(langs)
+		for _, lang := range langs {
+			steps = append(steps, "mise install "+lang+"@"+m.Toolchain.Languages[lang])
+		}
+		// Record exact versions and checksums, then re-install from the lockfile so
+		// downloads are verified rather than silently drifting.
+		steps = append(steps, "mise lock", "mise install --locked")
 	}
-	// Record exact versions and checksums, then re-install from the lockfile so
-	// downloads are verified rather than silently drifting.
-	steps = append(steps, "mise lock", "mise install --locked")
+
+	if s := m.Toolchain.SDKs; s != nil {
+		if s.Flutter != nil && *s.Flutter != "" {
+			steps = append(steps, renderFlutterInstall(*s.Flutter))
+		}
+		if s.Android != nil {
+			if step := renderAndroidSDKInstall(s.Android); step != "" {
+				steps = append(steps, step)
+			}
+		}
+	}
+
+	if len(m.Toolchain.Harnesses) > 0 {
+		names := make([]string, 0, len(m.Toolchain.Harnesses))
+		for name := range m.Toolchain.Harnesses {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			steps = append(steps, renderHarnessInstall(name, m.Toolchain.Harnesses[name]))
+		}
+	}
+
+	steps = append(steps, m.Toolchain.Run...)
+
 	return ToolchainPlan{Steps: steps}
+}
+
+// harnessPackages maps a declared harness name to its package-manager install
+// target.
+var harnessPackages = map[string]string{
+	"claude-code": "@anthropic-ai/claude-code",
+	"opencode":    "opencode-ai",
+}
+
+// renderFlutterInstall returns the dedicated-installer step that downloads and
+// extracts the pinned Flutter release and links the flutter binary.
+func renderFlutterInstall(version string) string {
+	archive := "flutter_linux_" + version + "-stable.tar.xz"
+	url := "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/" + archive
+	return "curl -fsSL " + shellQuote(url) + " -o /tmp/flutter.tar.xz" +
+		" && tar -xJf /tmp/flutter.tar.xz -C /opt" +
+		" && rm -f /tmp/flutter.tar.xz" +
+		" && ln -sf /opt/flutter/bin/flutter /usr/local/bin/flutter"
+}
+
+// renderAndroidSDKInstall returns the dedicated-installer step that installs the
+// pinned Android platforms and build-tools via sdkmanager.
+func renderAndroidSDKInstall(a *AndroidSDK) string {
+	if a == nil || (len(a.Platforms) == 0 && len(a.BuildTools) == 0) {
+		return ""
+	}
+	pkgs := make([]string, 0, len(a.Platforms)+len(a.BuildTools))
+	for _, p := range a.Platforms {
+		pkgs = append(pkgs, "platforms;android-"+p)
+	}
+	for _, b := range a.BuildTools {
+		pkgs = append(pkgs, "build-tools;"+b)
+	}
+	quoted := make([]string, len(pkgs))
+	for i, p := range pkgs {
+		quoted[i] = shellQuote(p)
+	}
+	return "sdkmanager --install " + strings.Join(quoted, " ")
+}
+
+// renderHarnessInstall returns the package-manager install step for a declared
+// harness at the given version (or "latest").
+func renderHarnessInstall(name, version string) string {
+	return "npm install -g --no-audit --no-fund " + harnessPackages[name] + "@" + version
 }
 
 // RenderScript renders the plan as a POSIX shell script the setup tool bakes
