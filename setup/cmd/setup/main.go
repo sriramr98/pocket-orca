@@ -50,7 +50,7 @@ func runCLI(
 		controllerApp     = fs.String("controller-app", "", "Fly App name for the Lifecycle Controller")
 		hostApp           = fs.String("host-app", "", "Fly App name for the Orca Host")
 		orgSlug           = fs.String("org", "personal", "Fly organization slug")
-		region            = fs.String("region", config.DefaultRegion, "Fly region (default sin)")
+		region            = fs.String("region", config.DefaultRegion, "Fly region: sin or bom (falls back to sin)")
 		repoRoot          = fs.String("repo-root", "", "Path to the Hosted Orca repository root")
 		flyToken          = fs.String("fly-token", "", "Fly API token (defaults to FLY_API_TOKEN or fly auth token)")
 		githubPAT         = fs.String("github-pat", "", "Fine-grained GitHub PAT for selected repositories")
@@ -58,6 +58,10 @@ func runCLI(
 	)
 
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	validatedRegion, err := config.ValidateRegion(*region)
+	if err != nil {
 		return err
 	}
 
@@ -110,7 +114,7 @@ func runCLI(
 		ControllerApp:     ctrlAppName,
 		HostApp:           hostAppName,
 		OrgSlug:           *orgSlug,
-		Region:            *region,
+		Region:            validatedRegion,
 		RepoRoot:          resolvedRoot,
 		GitHubPAT:         *githubPAT,
 		SkipHostBootstrap: *skipHostBootstrap,

@@ -578,6 +578,12 @@ void main() {
       find.widgetWithText(FilledButton, 'Replace Orca Host'),
     );
     expect(find.text('Replace Orca Host?'), findsOneWidget);
+    expect(
+      find.text(
+        'Create a new volume and Orca Host from snapshot vs_ready. The old Orca Host and volume stay until you confirm deletion.',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
     await tester.pumpAndSettle();
     expect(client.replaceHostCount, 0);
@@ -659,6 +665,34 @@ void main() {
       find.widgetWithText(FilledButton, 'Delete Old Host'),
     );
     await tester.tap(find.widgetWithText(FilledButton, 'Confirm Delete'));
+    await tester.pumpAndSettle();
+
+    expect(unauthorizedCalls, 1);
+  });
+
+  testWidgets('401 on listing snapshots triggers onUnauthorized',
+      (tester) async {
+    var unauthorizedCalls = 0;
+
+    final client = FakeControllerClient(
+      () async => const HostStatus(
+        state: OrcaHostState.started,
+        hostId: 'mach-1',
+        volumeId: 'vol-1',
+      ),
+      onListSnapshots: () async {
+        throw const ControllerException('unauthorized', statusCode: 401);
+      },
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HostStatusScreen(
+          client: client,
+          onUnauthorized: () => unauthorizedCalls++,
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(unauthorizedCalls, 1);

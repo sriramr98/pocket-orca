@@ -55,12 +55,11 @@ func TestResolveRegionChecksAvailabilityAndFallsBackToSin(t *testing.T) {
 		t.Fatalf("expected fallback bom -> sin, got %+v", fallbackRes)
 	}
 
-	deprecatedRes, err := client.ResolveRegion(context.Background(), "old")
-	if err != nil {
-		t.Fatalf("ResolveRegion deprecated fallback error: %v", err)
+	if _, err := client.ResolveRegion(context.Background(), "iad"); err == nil {
+		t.Fatalf("expected unsupported region iad to be rejected")
 	}
-	if deprecatedRes.Region != "sin" || deprecatedRes.FallbackFrom != "old" {
-		t.Fatalf("expected fallback old -> sin, got %+v", deprecatedRes)
+	if _, err := client.ResolveRegion(context.Background(), "old"); err == nil {
+		t.Fatalf("expected unsupported region old to be rejected")
 	}
 }
 
@@ -208,6 +207,7 @@ func TestCreateAppDeployTokenAndManageMachines(t *testing.T) {
 
 	var tokenPath string
 	var startCalled bool
+	var restartCalled bool
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -228,6 +228,9 @@ func TestCreateAppDeployTokenAndManageMachines(t *testing.T) {
 			]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/host-app/machines/mach_123/start":
 			startCalled = true
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/host-app/machines/mach_123/restart":
+			restartCalled = true
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -265,5 +268,12 @@ func TestCreateAppDeployTokenAndManageMachines(t *testing.T) {
 	}
 	if !startCalled {
 		t.Fatalf("expected StartMachine to call /start")
+	}
+
+	if err := client.RestartMachine(context.Background(), "host-app", "mach_123"); err != nil {
+		t.Fatalf("RestartMachine error: %v", err)
+	}
+	if !restartCalled {
+		t.Fatalf("expected RestartMachine to call /restart")
 	}
 }

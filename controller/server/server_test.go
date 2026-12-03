@@ -477,9 +477,16 @@ func TestPairRejectsInvalidMethodsAndMalformedPayloads(t *testing.T) {
 		if err != nil {
 			t.Fatalf("POST /pair %q: %v", payload, err)
 		}
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("payload %q: expected 400 Bad Request, got %d", payload, resp.StatusCode)
+		}
+		if payload == `{"code":""}` && errBody.Error != "controller pairing code is required" {
+			t.Fatalf("expected controller pairing code is required error, got %q", errBody.Error)
 		}
 	}
 

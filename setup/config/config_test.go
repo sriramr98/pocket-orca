@@ -110,3 +110,30 @@ func TestRepoDeploymentFilesMatchGeneratedContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRegionScopesToSinAndOptionalBom(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{input: "", want: "sin"},
+		{input: " sin ", want: "sin"},
+		{input: "BOM", want: "bom"},
+	} {
+		got, err := config.ValidateRegion(tc.input)
+		if err != nil {
+			t.Fatalf("ValidateRegion(%q) unexpected error: %v", tc.input, err)
+		}
+		if got != tc.want {
+			t.Fatalf("ValidateRegion(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"iad", "fra", "nrt"} {
+		if _, err := config.ValidateRegion(bad); err == nil {
+			t.Fatalf("ValidateRegion(%q) expected error for unsupported region", bad)
+		}
+	}
+}

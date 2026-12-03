@@ -636,6 +636,9 @@ func TestFlyProviderReplaceHostCreatesVolumePollsUntilCreatedAndCreatesMachine(t
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/volumes/vol-old/snapshots":
+				steps = append(steps, "list-snapshots")
+				_, _ = w.Write([]byte(`[{"id":"vs_snap1","status":"created"}]`))
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/machines/mach-old":
 				steps = append(steps, "get-old-machine")
 				_, _ = w.Write([]byte(`{
@@ -756,6 +759,8 @@ func TestFlyProviderReplaceHostCreatesVolumePollsUntilCreatedAndCreatesMachine(t
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/volumes/vol-old/snapshots":
+				_, _ = w.Write([]byte(`[{"id":"vs_snap2","status":"created"}]`))
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/machines/mach-gone":
 				http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/volumes/vol-old":
@@ -805,6 +810,8 @@ func TestFlyProviderReplaceHostCreatesVolumePollsUntilCreatedAndCreatesMachine(t
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/volumes/vol-old/snapshots":
+				_, _ = w.Write([]byte(`[{"id":"vs_1","status":"created"}]`))
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/machines/mach-old":
 				_, _ = w.Write([]byte(`{"id":"mach-old","region":"sin","config":{"image":"img:1"}}`))
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/volumes/vol-old":
@@ -836,6 +843,46 @@ func TestFlyProviderReplaceHostCreatesVolumePollsUntilCreatedAndCreatesMachine(t
 		}
 		if _, err := provider.ReplaceHost(context.Background(), hostprovider.HostRef{HostID: "mach-old", VolumeID: "vol-old"}, "vs_1"); err == nil {
 			t.Fatal("expected error when new volume enters failed state")
+		}
+	})
+
+	t.Run("rejects missing or non-created snapshot before calling POST /volumes", func(t *testing.T) {
+		t.Parallel()
+
+		postVolumesCalled := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-app/volumes/vol-old/snapshots":
+				_, _ = w.Write([]byte(`[
+					{"id":"vs_waiting","status":"waiting"},
+					{"id":"vs_created","status":"created"}
+				]`))
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/orca-host-app/volumes":
+				postVolumesCalled = true
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"vol-new","state":"created"}`))
+			default:
+				t.Fatalf("unexpected Fly API request: %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		provider := fly.NewProvider(fly.Config{
+			AppName:    "orca-host-app",
+			APIToken:   "FlyV1 fm2_testtoken",
+			BaseURL:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+
+		if _, err := provider.ReplaceHost(context.Background(), hostprovider.HostRef{HostID: "mach-old", VolumeID: "vol-old"}, "vs_missing"); err == nil {
+			t.Fatal("expected error for missing snapshot")
+		}
+		if _, err := provider.ReplaceHost(context.Background(), hostprovider.HostRef{HostID: "mach-old", VolumeID: "vol-old"}, "vs_waiting"); err == nil {
+			t.Fatal("expected error for non-created snapshot")
+		}
+		if postVolumesCalled {
+			t.Fatal("expected POST /volumes not to be called when snapshot is missing or not created")
 		}
 	})
 }

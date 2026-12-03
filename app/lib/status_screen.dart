@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:lifecycle_app/controller_client.dart';
+import 'package:lifecycle_app/host_replacement_section.dart';
 
 /// Displays the current Orca Host status from the Lifecycle Controller.
 class HostStatusScreen extends StatefulWidget {
@@ -77,14 +78,29 @@ const _stateCopyByState = <OrcaHostState, _StateCopy>{
   ),
 };
 
+enum _HostAction {
+  idle(null),
+  loadingStatus(null),
+  waking('Waking Orca Host...'),
+  stopping('Stopping Orca Host...'),
+  creatingSnapshot('Creating snapshot...'),
+  replacing('Replacing Orca Host from snapshot...'),
+  deletingReplaced('Deleting old Orca Host resources...');
+
+  const _HostAction(this.progressText);
+
+  final String? progressText;
+}
+
+enum _ErrorTarget {
+  status,
+  action,
+  snapshot,
+}
+
 class _HostStatusScreenState extends State<HostStatusScreen> {
-  bool _loading = true;
-  bool _waking = false;
-  bool _stopping = false;
+  _HostAction _activeAction = _HostAction.loadingStatus;
   bool _loadingSnapshots = false;
-  bool _creatingSnapshot = false;
-  bool _replacing = false;
-  bool _deletingReplaced = false;
   HostStatus? _status;
   List<VolumeSnapshot> _snapshots = const <VolumeSnapshot>[];
   String? _selectedSnapshotId;
@@ -94,13 +110,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
   String? _actionNotice;
   bool _wakeReadyNotice = false;
 
-  bool get _busy =>
-      _loading ||
-      _waking ||
-      _stopping ||
-      _creatingSnapshot ||
-      _replacing ||
-      _deletingReplaced;
+  bool get _busy => _activeAction != _HostAction.idle;
 
   @override
   void initState() {
@@ -109,16 +119,11 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
   }
 
   void _resetBusyFlags() {
-    _loading = false;
-    _waking = false;
-    _stopping = false;
+    _activeAction = _HostAction.idle;
     _loadingSnapshots = false;
-    _creatingSnapshot = false;
-    _replacing = false;
-    _deletingReplaced = false;
   }
 
-  bool _handleError(Object error, {required bool isAction}) {
+  bool _handleError(Object error, {required _ErrorTarget target}) {
     if (!mounted) {
       return true;
     }
@@ -131,10 +136,14 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
     }
     setState(() {
       _resetBusyFlags();
-      if (isAction) {
-        _actionError = error.toString();
-      } else {
-        _errorMessage = error.toString();
+      final message = error.toString();
+      switch (target) {
+        case _ErrorTarget.status:
+          _errorMessage = message;
+        case _ErrorTarget.action:
+          _actionError = message;
+        case _ErrorTarget.snapshot:
+          _snapshotError = message;
       }
     });
     return false;
@@ -142,7 +151,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
 
   Future<void> _loadStatus() async {
     setState(() {
-      _loading = true;
+      _activeAction = _HostAction.loadingStatus;
       _errorMessage = null;
       _actionError = null;
     });
@@ -154,11 +163,11 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       }
       setState(() {
         _status = status;
-        _loading = false;
+        _activeAction = _HostAction.idle;
       });
       await _loadSnapshots();
     } catch (e) {
-      _handleError(e, isAction: false);
+      _handleError(e, target: _ErrorTarget.status);
     }
   }
 
@@ -185,20 +194,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
         }
       });
     } catch (e) {
-      if (!mounted) {
-        return;
-      }
-      if (e is ControllerException &&
-          e.statusCode == 401 &&
-          widget.onUnauthorized != null) {
-        setState(_resetBusyFlags);
-        widget.onUnauthorized!();
-        return;
-      }
-      setState(() {
-        _loadingSnapshots = false;
-        _snapshotError = e.toString();
-      });
+      _handleError(e, target: _ErrorTarget.snapshot);
     }
   }
 
@@ -255,7 +251,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       return;
     }
     setState(() {
-      _waking = true;
+      _activeAction = _HostAction.waking;
       _actionError = null;
       _actionNotice = null;
       _wakeReadyNotice = false;
@@ -271,7 +267,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       });
       if (wakeStatus.state == OrcaHostState.started) {
         setState(() {
-          _waking = false;
+          _activeAction = _HostAction.idle;
           _wakeReadyNotice = true;
         });
         return;
@@ -286,13 +282,13 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
         return;
       }
       setState(() {
-        _waking = false;
+        _activeAction = _HostAction.idle;
         if (settled != null) {
           _wakeReadyNotice = true;
         }
       });
     } catch (e) {
-      _handleError(e, isAction: true);
+      _handleError(e, target: _ErrorTarget.action);
     }
   }
 
@@ -326,7 +322,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
     }
 
     setState(() {
-      _stopping = true;
+      _activeAction = _HostAction.stopping;
       _actionError = null;
       _actionNotice = null;
       _wakeReadyNotice = false;
@@ -339,10 +335,10 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       }
       setState(() {
         _status = stopStatus;
-        _stopping = false;
+        _activeAction = _HostAction.idle;
       });
     } catch (e) {
-      _handleError(e, isAction: true);
+      _handleError(e, target: _ErrorTarget.action);
     }
   }
 
@@ -351,7 +347,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       return;
     }
     setState(() {
-      _creatingSnapshot = true;
+      _activeAction = _HostAction.creatingSnapshot;
       _actionError = null;
       _snapshotError = null;
       _actionNotice = null;
@@ -363,14 +359,14 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
         return;
       }
       setState(() {
-        _creatingSnapshot = false;
+        _activeAction = _HostAction.idle;
         _actionNotice = created.id.isNotEmpty
             ? 'Snapshot ${created.id} requested.'
             : 'Snapshot requested.';
       });
       await _loadSnapshots();
     } catch (e) {
-      _handleError(e, isAction: true);
+      _handleError(e, target: _ErrorTarget.action);
     }
   }
 
@@ -384,7 +380,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Replace Orca Host?'),
         content: Text(
-          'Create a new Fly Volume and Orca Host from snapshot $snapshotId. The old Orca Host and volume stay until you confirm deletion.',
+          'Create a new volume and Orca Host from snapshot $snapshotId. The old Orca Host and volume stay until you confirm deletion.',
         ),
         actions: [
           TextButton(
@@ -404,7 +400,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
     }
 
     setState(() {
-      _replacing = true;
+      _activeAction = _HostAction.replacing;
       _actionError = null;
       _actionNotice = null;
       _wakeReadyNotice = false;
@@ -435,7 +431,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
         return;
       }
       setState(() {
-        _replacing = false;
+        _activeAction = _HostAction.idle;
         _selectedSnapshotId = null;
         if (settled != null) {
           _actionNotice = settled.state == OrcaHostState.started
@@ -445,7 +441,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       });
       await _loadSnapshots();
     } catch (e) {
-      _handleError(e, isAction: true);
+      _handleError(e, target: _ErrorTarget.action);
     }
   }
 
@@ -481,7 +477,7 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
     }
 
     setState(() {
-      _deletingReplaced = true;
+      _activeAction = _HostAction.deletingReplaced;
       _actionError = null;
       _actionNotice = null;
     });
@@ -497,33 +493,19 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       }
       setState(() {
         _status = refreshed;
-        _deletingReplaced = false;
+        _activeAction = _HostAction.idle;
         _actionNotice = 'Old Orca Host resources deleted.';
       });
     } catch (e) {
-      _handleError(e, isAction: true);
+      _handleError(e, target: _ErrorTarget.action);
     }
-  }
-
-  String? _activeProgressText() {
-    if (_waking) return 'Waking Orca Host...';
-    if (_stopping) return 'Stopping Orca Host...';
-    if (_creatingSnapshot) return 'Creating snapshot...';
-    if (_replacing) return 'Replacing Orca Host from snapshot...';
-    if (_deletingReplaced) return 'Deleting old Orca Host resources...';
-    return null;
   }
 
   @override
   Widget build(BuildContext context) {
     final canRunLifecycleAction =
         !_busy && _status != null && _status!.state != OrcaHostState.missing;
-    final progressText = _activeProgressText();
-    final pendingReplacement = _status?.pendingReplacement;
-    final canReplace = !_busy &&
-        _status != null &&
-        pendingReplacement == null &&
-        _selectedSnapshotId != null;
+    final progressText = _activeAction.progressText;
 
     return Scaffold(
       appBar: AppBar(
@@ -624,16 +606,24 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
                   icon: const Icon(Icons.refresh),
                   label: const Text('Refresh'),
                 ),
-                if (pendingReplacement != null) ...[
-                  const SizedBox(height: 16),
-                  _buildPendingReplacementCard(context, pendingReplacement),
-                ],
                 if (_status != null) ...[
                   const SizedBox(height: 16),
-                  _buildSnapshotsCard(
-                    context,
-                    canReplace: canReplace,
-                    hasPendingReplacement: pendingReplacement != null,
+                  HostReplacementSection(
+                    busy: _busy,
+                    loadingSnapshots: _loadingSnapshots,
+                    snapshots: _snapshots,
+                    selectedSnapshotId: _selectedSnapshotId,
+                    snapshotError: _snapshotError,
+                    pendingReplacement: _status?.pendingReplacement,
+                    onRefreshSnapshots: _loadSnapshots,
+                    onSelectSnapshot: (id) {
+                      setState(() {
+                        _selectedSnapshotId = id;
+                      });
+                    },
+                    onCreateSnapshot: _createSnapshot,
+                    onReplaceHost: _confirmAndReplaceHost,
+                    onDeleteOldHost: _confirmAndDeleteOldHost,
                   ),
                 ],
               ],
@@ -644,156 +634,8 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
     );
   }
 
-  Widget _buildPendingReplacementCard(
-    BuildContext context,
-    PendingReplacement pending,
-  ) {
-    return Card(
-      color: Theme.of(context).colorScheme.tertiaryContainer,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Pending Old Host Deletion',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'The Lifecycle Controller keeps old Orca Host resources until you confirm deletion.',
-            ),
-            const SizedBox(height: 8),
-            if (pending.hostId != null) Text('Old Host ID: ${pending.hostId}'),
-            if (pending.volumeId != null)
-              Text('Old Volume ID: ${pending.volumeId}'),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed:
-                  _busy ? null : () => _confirmAndDeleteOldHost(pending),
-              icon: const Icon(Icons.delete_forever),
-              label: const Text('Delete Old Host'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSnapshotsCard(
-    BuildContext context, {
-    required bool canReplace,
-    required bool hasPendingReplacement,
-  }) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Snapshots',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Refresh Snapshots',
-                  onPressed: _busy || _loadingSnapshots ? null : _loadSnapshots,
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-            if (_loadingSnapshots) ...[
-              const SizedBox(height: 8),
-              const LinearProgressIndicator(),
-            ],
-            if (_snapshotError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _snapshotError!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
-            if (!_loadingSnapshots &&
-                _snapshotError == null &&
-                _snapshots.isEmpty) ...[
-              const SizedBox(height: 8),
-              const Text('No snapshots found.'),
-            ],
-            if (_snapshots.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              for (final snap in _snapshots) _buildSnapshotTile(snap),
-            ],
-            if (hasPendingReplacement) ...[
-              const SizedBox(height: 8),
-              const Text(
-                'Delete the old Orca Host before running Host Replacement again.',
-              ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _busy ? null : _createSnapshot,
-                    icon: const Icon(Icons.add_a_photo_outlined),
-                    label: const Text('Create Snapshot'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: canReplace
-                        ? () => _confirmAndReplaceHost(_selectedSnapshotId!)
-                        : null,
-                    icon: const Icon(Icons.swap_horiz),
-                    label: const Text('Replace Orca Host'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSnapshotTile(VolumeSnapshot snap) {
-    final isReady = snap.status.toLowerCase() == 'created';
-    final isSelected = _selectedSnapshotId == snap.id;
-    final details = <String>[
-      'Status: ${snap.status}',
-      if (snap.sizeBytes != null) '${snap.sizeBytes} bytes',
-      if (snap.createdAt != null) snap.createdAt!.toUtc().toIso8601String(),
-    ].join(' · ');
-
-    return ListTile(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      enabled: isReady && !_busy,
-      selected: isSelected,
-      leading: Icon(
-        isSelected
-            ? Icons.radio_button_checked
-            : Icons.radio_button_unchecked,
-      ),
-      title: Text(snap.id),
-      subtitle: Text(details),
-      onTap: isReady && !_busy
-          ? () {
-              setState(() {
-                _selectedSnapshotId = isSelected ? null : snap.id;
-              });
-            }
-          : null,
-    );
-  }
-
   Widget _buildBody(BuildContext context) {
-    if (_loading) {
+    if (_activeAction == _HostAction.loadingStatus) {
       return const Card(
         child: Padding(
           padding: EdgeInsets.all(24),

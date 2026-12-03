@@ -341,6 +341,10 @@ test_dockerfile_contract() {
   for required in \
     "debian:bookworm-slim" \
     "tini" \
+    "build-essential" \
+    "nodejs" \
+    "npm" \
+    "@anthropic-ai/claude-code" \
     "git" \
     "gh" \
     "ca-certificates" \

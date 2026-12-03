@@ -69,6 +69,14 @@ func TestBuildPlanValidationAndDefaults(t *testing.T) {
 		t.Fatalf("expected error for invalid Fly App name")
 	}
 
+	if _, err := installer.BuildPlan(installer.Options{
+		ControllerApp: "orca-ctrl-demo",
+		HostApp:       "orca-host-demo",
+		Region:        "iad",
+	}); err == nil {
+		t.Fatalf("expected error for unsupported region outside sin/bom")
+	}
+
 	plan, err := installer.BuildPlan(installer.Options{
 		ControllerApp: "orca-ctrl-demo",
 		HostApp:       "orca-host-demo",
@@ -96,7 +104,9 @@ func TestRunFullProvisioningFlowAgainstFakeFlyAndRunner(t *testing.T) {
 		createdVolumes     []map[string]any
 		deployTokenTargets []string
 		machineStarted     bool
+		machineRestarted   bool
 		hostDeployed       bool
+		bootstrapEvents    []string
 	)
 
 	flyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +177,11 @@ func TestRunFullProvisioningFlowAgainstFakeFlyAndRunner(t *testing.T) {
 			machineStarted = true
 			w.WriteHeader(http.StatusOK)
 
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/orca-host-demo/machines/mach_orca_1/restart":
+			machineRestarted = true
+			bootstrapEvents = append(bootstrapEvents, "machine-restart")
+			w.WriteHeader(http.StatusOK)
+
 		default:
 			http.NotFound(w, r)
 		}
@@ -182,7 +197,11 @@ func TestRunFullProvisioningFlowAgainstFakeFlyAndRunner(t *testing.T) {
 			if strings.Contains(joined, "orca-ide auth status --json") {
 				return `{"signedIn":false}`, "", errors.New("exit status 1")
 			}
+			if strings.Contains(joined, "gh auth setup-git") {
+				bootstrapEvents = append(bootstrapEvents, "gh-setup")
+			}
 			if strings.Contains(joined, "orca-ide pair --mobile --relay --json") {
+				bootstrapEvents = append(bootstrapEvents, "orca-pair")
 				return `{"pairingUrl":"orca://pair?code=mobile-relay-123","expiresInSeconds":600}`, "", nil
 			}
 			return "", "", nil
@@ -228,6 +247,18 @@ func TestRunFullProvisioningFlowAgainstFakeFlyAndRunner(t *testing.T) {
 	}
 	if !machineStarted {
 		t.Fatalf("expected stopped Orca Host machine to be started for SSH setup")
+	}
+	if !machineRestarted {
+		t.Fatalf("expected Orca Host machine to be restarted after GitHub PAT setup so orca-ide inherits GH_TOKEN")
+	}
+	wantBootstrapOrder := []string{"gh-setup", "machine-restart", "orca-pair"}
+	if len(bootstrapEvents) != len(wantBootstrapOrder) {
+		t.Fatalf("expected bootstrap order %v, got %v", wantBootstrapOrder, bootstrapEvents)
+	}
+	for i := range wantBootstrapOrder {
+		if bootstrapEvents[i] != wantBootstrapOrder[i] {
+			t.Fatalf("expected bootstrap order %v, got %v", wantBootstrapOrder, bootstrapEvents)
+		}
 	}
 
 	// Verify secrets import on controller app received exact env vars and valid hash.

@@ -38,6 +38,7 @@ type FlyClient interface {
 	CreateAppDeployToken(ctx context.Context, appName, expiry string) (string, error)
 	ListMachines(ctx context.Context, appName string) ([]flyapi.Machine, error)
 	StartMachine(ctx context.Context, appName, machineID string) error
+	RestartMachine(ctx context.Context, appName, machineID string) error
 }
 
 // CommandSpec describes a local CLI command to execute.
@@ -156,9 +157,9 @@ func BuildPlan(opts Options) (SetupPlan, error) {
 	if orgSlug == "" {
 		orgSlug = defaultOrgSlug
 	}
-	region := strings.ToLower(strings.TrimSpace(opts.Region))
-	if region == "" {
-		region = config.DefaultRegion
+	region, err := config.ValidateRegion(opts.Region)
+	if err != nil {
+		return SetupPlan{}, err
 	}
 	repoRoot := strings.TrimSpace(opts.RepoRoot)
 	if repoRoot == "" {
@@ -309,7 +310,7 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 
 	var orcaPairingURL string
 	if !opts.SkipHostBootstrap {
-		orcaPairingURL, err = bootstrapOrcaHost(ctx, deps, out, plan.HostApp, opts.GitHubPAT)
+		orcaPairingURL, err = bootstrapOrcaHost(ctx, deps, out, plan.HostApp, hostMachine.ID, opts.GitHubPAT)
 		if err != nil {
 			return SetupResult{}, err
 		}
@@ -452,12 +453,19 @@ func printControllerPairing(out io.Writer, controllerURL, code, payload string) 
 	return nil
 }
 
-func bootstrapOrcaHost(ctx context.Context, deps Dependencies, out io.Writer, hostApp, patFlag string) (string, error) {
+func bootstrapOrcaHost(ctx context.Context, deps Dependencies, out io.Writer, hostApp, hostMachineID, patFlag string) (string, error) {
 	if err := ensureOrcaRelayAuth(ctx, deps, out, hostApp); err != nil {
 		return "", err
 	}
-	if err := setupGitHubPAT(ctx, deps, out, hostApp, patFlag); err != nil {
+	patConfigured, err := setupGitHubPAT(ctx, deps, out, hostApp, patFlag)
+	if err != nil {
 		return "", err
+	}
+	if patConfigured {
+		if err := deps.Fly.RestartMachine(ctx, hostApp, hostMachineID); err != nil {
+			return "", err
+		}
+		fmt.Fprintln(out, "Restarted Orca Host so running orca-ide inherits GH_TOKEN.")
 	}
 	return createOrcaPairingOffer(ctx, deps.Runner, out, hostApp)
 }
@@ -478,7 +486,7 @@ func ensureOrcaRelayAuth(ctx context.Context, deps Dependencies, out io.Writer, 
 	return nil
 }
 
-func setupGitHubPAT(ctx context.Context, deps Dependencies, out io.Writer, hostApp, patFlag string) error {
+func setupGitHubPAT(ctx context.Context, deps Dependencies, out io.Writer, hostApp, patFlag string) (bool, error) {
 	pat := strings.TrimSpace(patFlag)
 	if pat == "" && deps.In != nil {
 		fmt.Fprintln(out, "Create a fine-grained GitHub PAT for selected repositories with Contents (read/write) and Pull requests (read/write):")
@@ -487,13 +495,13 @@ func setupGitHubPAT(ctx context.Context, deps Dependencies, out io.Writer, hostA
 		reader := bufio.NewReader(deps.In)
 		line, err := reader.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return fmt.Errorf("read GitHub PAT: %w", err)
+			return false, fmt.Errorf("read GitHub PAT: %w", err)
 		}
 		pat = strings.TrimSpace(line)
 	}
 	if pat == "" {
 		fmt.Fprintln(out, "Skipped GitHub PAT setup.")
-		return nil
+		return false, nil
 	}
 
 	envContent := fmt.Sprintf("export GH_TOKEN=%s\n", posixSingleQuote(pat))
@@ -509,10 +517,10 @@ func setupGitHubPAT(ctx context.Context, deps Dependencies, out io.Writer, hostA
 
 	_, stderr, err := runHostSSH(ctx, deps.Runner, hostApp, remoteScript, strings.NewReader(envContent), false, nil)
 	if err != nil {
-		return fmt.Errorf("persist GitHub PAT in Host State: %w (%s)", err, strings.TrimSpace(stderr))
+		return false, fmt.Errorf("persist GitHub PAT in Host State: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 	fmt.Fprintln(out, "Saved GH_TOKEN in Host State and ran gh auth setup-git.")
-	return nil
+	return true, nil
 }
 
 func createOrcaPairingOffer(ctx context.Context, runner CommandRunner, out io.Writer, hostApp string) (string, error) {

@@ -17,12 +17,11 @@ import (
 
 // Config sets the Host Provider, persistent store, Orca Host ID, and bearer authentication for the server.
 type Config struct {
-	HostID        string
-	VolumeID      string
-	Provider      hostprovider.HostProvider
-	Store         *store.Store
-	AuthToken     string
-	ValidateToken func(token string) bool
+	HostID    string
+	VolumeID  string
+	Provider  hostprovider.HostProvider
+	Store     *store.Store
+	AuthToken string
 }
 
 type pendingReplacementResponse struct {
@@ -77,13 +76,11 @@ type errorResponse struct {
 
 // NewHandler creates the HTTP handler for the Lifecycle Controller.
 func NewHandler(cfg Config) http.Handler {
-	validate := cfg.ValidateToken
-	if validate == nil {
-		if cfg.Store != nil {
-			validate = cfg.Store.ValidateSessionToken
-		} else {
-			validate = staticTokenValidator(cfg.AuthToken)
-		}
+	var validate func(string) bool
+	if cfg.Store != nil {
+		validate = cfg.Store.ValidateSessionToken
+	} else {
+		validate = staticTokenValidator(cfg.AuthToken)
 	}
 
 	var replaceMu sync.Mutex
@@ -100,8 +97,8 @@ func NewHandler(cfg Config) http.Handler {
 			return
 		}
 
-		hostID := resolveHostID(cfg)
-		status, err := cfg.Provider.Status(r.Context(), hostID)
+		host := resolveHost(cfg)
+		status, err := cfg.Provider.Status(r.Context(), host.HostID)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to query orca host status"})
 			return
@@ -110,7 +107,7 @@ func NewHandler(cfg Config) http.Handler {
 		resp := statusResponse{
 			Status:   status.State,
 			HostID:   status.HostID,
-			VolumeID: resolveVolumeID(cfg),
+			VolumeID: host.VolumeID,
 		}
 		if cfg.Store != nil {
 			if oldHostID, oldVolumeID, hasPending := cfg.Store.PendingReplacement(); hasPending {
@@ -146,24 +143,21 @@ func NewHandler(cfg Config) http.Handler {
 	return mux
 }
 
-func resolveHostID(cfg Config) string {
-	hostID := cfg.HostID
+func resolveHost(cfg Config) hostprovider.HostRef {
+	ref := hostprovider.HostRef{
+		HostID:   cfg.HostID,
+		VolumeID: cfg.VolumeID,
+	}
 	if cfg.Store != nil {
-		if storedHostID, _ := cfg.Store.HostMetadata(); storedHostID != "" {
-			hostID = storedHostID
+		storedHostID, storedVolumeID := cfg.Store.HostMetadata()
+		if storedHostID != "" {
+			ref.HostID = storedHostID
+		}
+		if storedVolumeID != "" {
+			ref.VolumeID = storedVolumeID
 		}
 	}
-	return hostID
-}
-
-func resolveVolumeID(cfg Config) string {
-	volumeID := cfg.VolumeID
-	if cfg.Store != nil {
-		if _, storedVolumeID := cfg.Store.HostMetadata(); storedVolumeID != "" {
-			volumeID = storedVolumeID
-		}
-	}
-	return volumeID
+	return ref
 }
 
 func handleSnapshots(cfg Config) http.HandlerFunc {
@@ -177,7 +171,7 @@ func handleSnapshots(cfg Config) http.HandlerFunc {
 			return
 		}
 
-		volumeID := resolveVolumeID(cfg)
+		volumeID := resolveHost(cfg).VolumeID
 		if volumeID == "" {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "orca host volume ID is required"})
 			return
@@ -243,10 +237,7 @@ func handleReplace(cfg Config, mu *sync.Mutex) http.HandlerFunc {
 			return
 		}
 
-		current := hostprovider.HostRef{
-			HostID:   resolveHostID(cfg),
-			VolumeID: resolveVolumeID(cfg),
-		}
+		current := resolveHost(cfg)
 		if current.VolumeID == "" {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "orca host volume ID is required"})
 			return
@@ -259,10 +250,8 @@ func handleReplace(cfg Config, mu *sync.Mutex) http.HandlerFunc {
 		}
 
 		if err := cfg.Store.RecordHostReplacement(
-			result.NewHostID,
-			result.NewVolumeID,
-			result.OldHostID,
-			result.OldVolumeID,
+			hostprovider.HostRef{HostID: result.NewHostID, VolumeID: result.NewVolumeID},
+			hostprovider.HostRef{HostID: result.OldHostID, VolumeID: result.OldVolumeID},
 		); err != nil {
 			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to persist host replacement state"})
 			return
@@ -342,7 +331,7 @@ func handleHostAction(
 			return
 		}
 
-		hostID := resolveHostID(cfg)
+		hostID := resolveHost(cfg).HostID
 		if err := action(r.Context(), hostID); err != nil {
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: errMessage})
 			return
@@ -362,27 +351,27 @@ func handlePair(st *store.Store) http.HandlerFunc {
 			return
 		}
 		if st == nil {
-			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "pairing store is not configured"})
+			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "controller pairing store is not configured"})
 			return
 		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		var req pairRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid pairing request"})
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid controller pairing request"})
 			return
 		}
 
 		code := strings.TrimSpace(req.Code)
 		if code == "" {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "pairing code is required"})
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "controller pairing code is required"})
 			return
 		}
 
 		token, err := st.ExchangePairingSecret(code)
 		if err != nil {
 			if errors.Is(err, store.ErrInvalidPairingSecret) {
-				writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid pairing code"})
+				writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid controller pairing code"})
 				return
 			}
 			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to persist controller pairing session"})

@@ -129,34 +129,13 @@ func (p *Provider) Status(ctx context.Context, hostID string) (hostprovider.Host
 		url.PathEscape(p.appName),
 		url.PathEscape(hostID),
 	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return hostprovider.HostStatus{}, fmt.Errorf("build status request: %w", err)
-	}
-	req.Header.Set("Authorization", formatAuthHeader(p.apiToken))
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return hostprovider.HostStatus{}, fmt.Errorf("query fly machine status: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return hostprovider.HostStatus{State: hostprovider.HostStateMissing, HostID: hostID}, nil
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return hostprovider.HostStatus{}, fmt.Errorf(
-			"fly machine status returned HTTP %d: %s",
-			resp.StatusCode,
-			strings.TrimSpace(string(body)),
-		)
-	}
-
 	var m machineResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&m); err != nil {
-		return hostprovider.HostStatus{}, fmt.Errorf("decode fly machine response: %w", err)
+	if err := p.doJSON(ctx, http.MethodGet, endpoint, nil, &m); err != nil {
+		var statusErr *httpStatusError
+		if errors.As(err, &statusErr) && statusErr.statusCode == http.StatusNotFound {
+			return hostprovider.HostStatus{State: hostprovider.HostStateMissing, HostID: hostID}, nil
+		}
+		return hostprovider.HostStatus{}, fmt.Errorf("fly machine status: %w", err)
 	}
 
 	mapped, ok := flyStateMap[strings.ToLower(strings.TrimSpace(m.State))]
@@ -200,36 +179,24 @@ func (p *Provider) postMachineAction(
 		url.PathEscape(hostID),
 		url.PathEscape(action),
 	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
-	if err != nil {
-		return fmt.Errorf("build %s request: %w", action, err)
-	}
-	req.Header.Set("Authorization", formatAuthHeader(p.apiToken))
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("fly machine %s: %w", action, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+	err := p.doJSON(ctx, http.MethodPost, endpoint, nil, nil)
+	if err == nil {
 		return nil
 	}
 
-	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	bodyText := strings.TrimSpace(string(rawBody))
-	if isIdempotentConflict(resp.StatusCode, bodyText, idempotentSubstrings) {
-		return nil
-	}
-
-	if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusPreconditionFailed {
-		if status, statusErr := p.Status(ctx, hostID); statusErr == nil && status.State == idempotentState {
+	var statusErr *httpStatusError
+	if errors.As(err, &statusErr) {
+		if isIdempotentConflict(statusErr.statusCode, statusErr.body, idempotentSubstrings) {
 			return nil
+		}
+		if statusErr.statusCode == http.StatusConflict || statusErr.statusCode == http.StatusPreconditionFailed {
+			if status, statusCheckErr := p.Status(ctx, hostID); statusCheckErr == nil && status.State == idempotentState {
+				return nil
+			}
 		}
 	}
 
-	return fmt.Errorf("fly machine %s returned HTTP %d: %s", action, resp.StatusCode, bodyText)
+	return fmt.Errorf("fly machine %s: %w", action, err)
 }
 
 func isIdempotentConflict(statusCode int, bodyText string, idempotentSubstrings []string) bool {
@@ -417,6 +384,9 @@ func (p *Provider) ReplaceHost(
 	if strings.TrimSpace(snapshotID) == "" {
 		return hostprovider.ReplacementResult{}, fmt.Errorf("snapshot ID is required")
 	}
+	if err := p.validateSnapshot(ctx, current.VolumeID, snapshotID); err != nil {
+		return hostprovider.ReplacementResult{}, err
+	}
 
 	machineCfg, err := p.readMachineConfig(ctx, current.HostID)
 	if err != nil {
@@ -455,6 +425,23 @@ func (p *Provider) ReplaceHost(
 		OldHostID:   current.HostID,
 		OldVolumeID: current.VolumeID,
 	}, nil
+}
+
+func (p *Provider) validateSnapshot(ctx context.Context, volumeID, snapshotID string) error {
+	snapshots, err := p.ListSnapshots(ctx, volumeID)
+	if err != nil {
+		return fmt.Errorf("validate snapshot %q: %w", snapshotID, err)
+	}
+	for _, snap := range snapshots {
+		if snap.ID != snapshotID {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(snap.Status)) != "created" {
+			return fmt.Errorf("snapshot %q has status %q; expected created", snapshotID, snap.Status)
+		}
+		return nil
+	}
+	return fmt.Errorf("snapshot %q not found for volume %q", snapshotID, volumeID)
 }
 
 func (p *Provider) readMachineConfig(ctx context.Context, hostID string) (map[string]any, error) {
