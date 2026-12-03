@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -64,13 +65,7 @@ func NewHandler(cfg Config) http.Handler {
 			return
 		}
 
-		hostID := cfg.HostID
-		if cfg.Store != nil {
-			if storedHostID, _ := cfg.Store.HostMetadata(); storedHostID != "" {
-				hostID = storedHostID
-			}
-		}
-
+		hostID := resolveHostID(cfg)
 		status, err := cfg.Provider.Status(r.Context(), hostID)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to query orca host status"})
@@ -82,8 +77,63 @@ func NewHandler(cfg Config) http.Handler {
 			HostID: status.HostID,
 		})
 	}))
+	mux.HandleFunc("/wake", withBearerAuth(validate, handleHostAction(
+		cfg,
+		hostprovider.HostStateStarting,
+		"failed to wake orca host",
+		func(ctx context.Context, hostID string) error {
+			return cfg.Provider.Wake(ctx, hostID)
+		},
+	)))
+	mux.HandleFunc("/stop", withBearerAuth(validate, handleHostAction(
+		cfg,
+		hostprovider.HostStateStopping,
+		"failed to stop orca host",
+		func(ctx context.Context, hostID string) error {
+			return cfg.Provider.Stop(ctx, hostID)
+		},
+	)))
 
 	return mux
+}
+
+func resolveHostID(cfg Config) string {
+	hostID := cfg.HostID
+	if cfg.Store != nil {
+		if storedHostID, _ := cfg.Store.HostMetadata(); storedHostID != "" {
+			hostID = storedHostID
+		}
+	}
+	return hostID
+}
+
+func handleHostAction(
+	cfg Config,
+	nextState hostprovider.HostState,
+	errMessage string,
+	action func(ctx context.Context, hostID string) error,
+) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, errorResponse{Error: "method not allowed"})
+			return
+		}
+		if cfg.Provider == nil {
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "host provider is not configured"})
+			return
+		}
+
+		hostID := resolveHostID(cfg)
+		if err := action(r.Context(), hostID); err != nil {
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: errMessage})
+			return
+		}
+
+		writeJSON(w, http.StatusOK, statusResponse{
+			Status: nextState,
+			HostID: hostID,
+		})
+	}
 }
 
 func handlePair(st *store.Store) http.HandlerFunc {

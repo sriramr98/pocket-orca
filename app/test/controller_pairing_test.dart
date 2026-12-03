@@ -43,12 +43,26 @@ class FakePairingClient implements ControllerPairingClient {
 }
 
 class FakeStatusClient implements ControllerClient {
-  FakeStatusClient(this._onFetch);
+  FakeStatusClient(
+    this._onFetch, {
+    this.onWake,
+    this.onStop,
+  });
 
   final Future<HostStatus> Function() _onFetch;
+  final Future<HostStatus> Function()? onWake;
+  final Future<HostStatus> Function()? onStop;
 
   @override
   Future<HostStatus> fetchStatus() => _onFetch();
+
+  @override
+  Future<HostStatus> wake() async =>
+      onWake != null ? onWake!() : const HostStatus(state: OrcaHostState.starting);
+
+  @override
+  Future<HostStatus> stop() async =>
+      onStop != null ? onStop!() : const HostStatus(state: OrcaHostState.stopping);
 }
 
 void main() {
@@ -290,5 +304,44 @@ void main() {
     expect(find.text('HTTP 401: invalid pairing code'), findsOneWidget);
     expect(await storage.read(), isNull);
     expect(find.text('Controller Pairing'), findsOneWidget);
+  });
+
+  testWidgets('401 Unauthorized on Wake clears credentials and returns to pairing',
+      (tester) async {
+    final storage = FakePairingStorage(
+      PairingCredentials(
+        controllerUrl: Uri.parse('https://ctrl.fly.dev'),
+        authToken: 'revoked-token',
+      ),
+    );
+
+    await tester.pumpWidget(
+      LifecycleApp(
+        storage: storage,
+        pairingClient: FakePairingClient(
+          (_, _) => throw UnimplementedError(),
+        ),
+        clientBuilder: (_) => FakeStatusClient(
+          () async => const HostStatus(state: OrcaHostState.stopped),
+          onWake: () async {
+            throw const ControllerException('unauthorized', statusCode: 401);
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Wake'));
+    await tester.pumpAndSettle();
+
+    expect(storage.clearCount, 1);
+    expect(await storage.read(), isNull);
+    expect(find.text('Controller Pairing'), findsOneWidget);
+    expect(
+      find.text(
+        'Your Controller Pairing session expired. Pair the Lifecycle App again.',
+      ),
+      findsOneWidget,
+    );
   });
 }
