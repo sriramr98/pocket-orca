@@ -113,6 +113,8 @@ abstract class ControllerPairingClient {
 /// Defines the boundary between the Lifecycle App and the Lifecycle Controller.
 abstract class ControllerClient {
   Future<HostStatus> fetchStatus();
+  Future<HostStatus> wake();
+  Future<HostStatus> stop();
 }
 
 /// Calls POST /pair on the Lifecycle Controller using dart:io HttpClient.
@@ -175,11 +177,19 @@ class HttpControllerClient implements ControllerClient {
   };
 
   @override
-  Future<HostStatus> fetchStatus() async {
-    final uri = _buildEndpointUri(baseUrl, 'status');
+  Future<HostStatus> fetchStatus() => _requestHostStatus('GET', 'status');
+
+  @override
+  Future<HostStatus> wake() => _requestHostStatus('POST', 'wake');
+
+  @override
+  Future<HostStatus> stop() => _requestHostStatus('POST', 'stop');
+
+  Future<HostStatus> _requestHostStatus(String method, String segment) async {
+    final uri = _buildEndpointUri(baseUrl, segment);
     final decoded = await _sendJsonRequest(
       httpClient: _httpClient,
-      method: 'GET',
+      method: method,
       uri: uri,
       authToken: authToken,
     );

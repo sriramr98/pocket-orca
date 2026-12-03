@@ -90,6 +90,90 @@ void main() {
         throwsA(isA<ControllerException>()),
       );
     });
+
+    test('sends bearer token to POST /wake and POST /stop', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      final recorded = <(String, String, String?)>[];
+      server.listen((request) async {
+        recorded.add((
+          request.method,
+          request.uri.path,
+          request.headers.value(HttpHeaders.authorizationHeader),
+        ));
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path == '/wake') {
+          request.response.write(jsonEncode({
+            'status': 'starting',
+            'host_id': 'host-42',
+          }));
+        } else {
+          request.response.write(jsonEncode({
+            'status': 'stopping',
+            'host_id': 'host-42',
+          }));
+        }
+        await request.response.close();
+      });
+
+      final client = HttpControllerClient(
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}'),
+        authToken: 'session-token-123',
+      );
+      addTearDown(client.close);
+
+      final wakeStatus = await client.wake();
+      expect(wakeStatus.state, OrcaHostState.starting);
+      expect(wakeStatus.hostId, 'host-42');
+
+      final stopStatus = await client.stop();
+      expect(stopStatus.state, OrcaHostState.stopping);
+      expect(stopStatus.hostId, 'host-42');
+
+      expect(recorded, [
+        ('POST', '/wake', 'Bearer session-token-123'),
+        ('POST', '/stop', 'Bearer session-token-123'),
+      ]);
+    });
+
+    test('wake and stop throw ControllerException on 401 and provider errors',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      var statusCode = HttpStatus.unauthorized;
+      var errorBody = '{"error":"unauthorized"}';
+
+      server.listen((request) async {
+        request.response.statusCode = statusCode;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(errorBody);
+        await request.response.close();
+      });
+
+      final client = HttpControllerClient(
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}'),
+        authToken: 'bad-token',
+      );
+      addTearDown(client.close);
+
+      await expectLater(
+        client.wake(),
+        throwsA(
+          isA<ControllerException>().having((e) => e.statusCode, 'statusCode', 401),
+        ),
+      );
+
+      statusCode = HttpStatus.badGateway;
+      errorBody = '{"error":"failed to stop orca host"}';
+      await expectLater(
+        client.stop(),
+        throwsA(
+          isA<ControllerException>().having((e) => e.statusCode, 'statusCode', 502),
+        ),
+      );
+    });
   });
 
   group('HttpControllerPairingClient', () {

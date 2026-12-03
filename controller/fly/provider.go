@@ -123,12 +123,92 @@ func (p *Provider) Status(ctx context.Context, hostID string) (hostprovider.Host
 	return hostprovider.HostStatus{State: mapped, HostID: resolvedID}, nil
 }
 
-func (p *Provider) Wake(context.Context, string) error {
-	return hostprovider.ErrNotImplemented
+// Wake starts the Fly Machine for hostID and treats an already-started Orca Host as a success.
+func (p *Provider) Wake(ctx context.Context, hostID string) error {
+	return p.postMachineAction(
+		ctx,
+		hostID,
+		"start",
+		hostprovider.HostStateStarted,
+		[]string{"already started", "already running"},
+	)
 }
 
-func (p *Provider) Stop(context.Context, string) error {
-	return hostprovider.ErrNotImplemented
+func (p *Provider) postMachineAction(
+	ctx context.Context,
+	hostID string,
+	action string,
+	idempotentState hostprovider.HostState,
+	idempotentSubstrings []string,
+) error {
+	if strings.TrimSpace(hostID) == "" {
+		return fmt.Errorf("orca host ID is required")
+	}
+
+	endpoint := fmt.Sprintf(
+		"%s/v1/apps/%s/machines/%s/%s",
+		p.baseURL,
+		url.PathEscape(p.appName),
+		url.PathEscape(hostID),
+		url.PathEscape(action),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("build %s request: %w", action, err)
+	}
+	req.Header.Set("Authorization", formatAuthHeader(p.apiToken))
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("fly machine %s: %w", action, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+		return nil
+	}
+
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	bodyText := strings.TrimSpace(string(rawBody))
+	if isIdempotentConflict(resp.StatusCode, bodyText, idempotentSubstrings) {
+		return nil
+	}
+
+	if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusPreconditionFailed {
+		if status, statusErr := p.Status(ctx, hostID); statusErr == nil && status.State == idempotentState {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("fly machine %s returned HTTP %d: %s", action, resp.StatusCode, bodyText)
+}
+
+func isIdempotentConflict(statusCode int, bodyText string, idempotentSubstrings []string) bool {
+	if statusCode != http.StatusBadRequest &&
+		statusCode != http.StatusConflict &&
+		statusCode != http.StatusPreconditionFailed &&
+		statusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	lowerBody := strings.ToLower(bodyText)
+	for _, needle := range idempotentSubstrings {
+		if strings.Contains(lowerBody, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// Stop stops the Fly Machine for hostID and treats an already-stopped Orca Host as a success.
+func (p *Provider) Stop(ctx context.Context, hostID string) error {
+	return p.postMachineAction(
+		ctx,
+		hostID,
+		"stop",
+		hostprovider.HostStateStopped,
+		[]string{"already stopped", "already stopping"},
+	)
 }
 
 func (p *Provider) ListSnapshots(context.Context, string) ([]hostprovider.Snapshot, error) {
