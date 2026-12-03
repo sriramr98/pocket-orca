@@ -93,11 +93,11 @@ configuration:
 		{
 			name: "unknown top-level key",
 			yaml: `version: "1"
-toolchain:
+toolchian:
   languages:
     go: "1.27.1"
 `,
-			wantErr: "toolchain",
+			wantErr: "toolchian",
 		},
 		{
 			name: "unknown configuration key",
