@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"github.com/hosted-orca/controller/fly"
 	"github.com/hosted-orca/controller/hostprovider"
 	"github.com/hosted-orca/controller/server"
+	"github.com/hosted-orca/controller/store"
 )
 
 type fakeHostProvider struct {
@@ -250,6 +252,196 @@ func TestStatusEndToEndWithFlyProvider(t *testing.T) {
 	}
 	if body.Status != "stopped" || body.HostID != "mach-99" {
 		t.Fatalf("unexpected response body: %+v", body)
+	}
+}
+
+func TestPairExchangesOneTimeSecretRevokesOldSessionAndPersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	st, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := st.SeedHostMetadata("mach-77", "vol-77"); err != nil {
+		t.Fatalf("seed host metadata: %v", err)
+	}
+	if err := st.SetPairingSecret("pair-code-1"); err != nil {
+		t.Fatalf("set first pairing secret: %v", err)
+	}
+
+	provider := &fakeHostProvider{
+		statusFn: func(_ context.Context, hostID string) (hostprovider.HostStatus, error) {
+			return hostprovider.HostStatus{
+				State:  hostprovider.HostStateStarted,
+				HostID: hostID,
+			}, nil
+		},
+	}
+
+	srv := httptest.NewServer(server.NewHandler(server.Config{
+		Provider: provider,
+		Store:    st,
+	}))
+	defer srv.Close()
+
+	// Unauthenticated status fails before pairing.
+	unauthResp, err := srv.Client().Get(srv.URL + "/status")
+	if err != nil {
+		t.Fatalf("get status before pairing: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 before pairing, got %d", unauthResp.StatusCode)
+	}
+
+	// Pair with the first one-time code.
+	pairResp, err := srv.Client().Post(srv.URL+"/pair", "application/json", bytes.NewBufferString(`{"code":"pair-code-1"}`))
+	if err != nil {
+		t.Fatalf("post /pair: %v", err)
+	}
+	defer pairResp.Body.Close()
+	if pairResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on /pair, got %d", pairResp.StatusCode)
+	}
+
+	var firstPair struct {
+		Token    string `json:"token"`
+		HostID   string `json:"host_id"`
+		VolumeID string `json:"volume_id"`
+	}
+	if err := json.NewDecoder(pairResp.Body).Decode(&firstPair); err != nil {
+		t.Fatalf("decode pair response: %v", err)
+	}
+	if firstPair.Token == "" {
+		t.Fatal("expected non-empty token from /pair")
+	}
+	if firstPair.HostID != "mach-77" || firstPair.VolumeID != "vol-77" {
+		t.Fatalf("unexpected host metadata in pair response: %+v", firstPair)
+	}
+
+	// Reusing the same pairing code fails with 401 Unauthorized.
+	reuseResp, err := srv.Client().Post(srv.URL+"/pair", "application/json", bytes.NewBufferString(`{"code":"pair-code-1"}`))
+	if err != nil {
+		t.Fatalf("reuse /pair: %v", err)
+	}
+	_ = reuseResp.Body.Close()
+	if reuseResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on reused pairing code, got %d", reuseResp.StatusCode)
+	}
+
+	// Issued bearer token authorizes GET /status using persisted HostID.
+	statusReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/status", nil)
+	statusReq.Header.Set("Authorization", "Bearer "+firstPair.Token)
+	statusResp, err := srv.Client().Do(statusReq)
+	if err != nil {
+		t.Fatalf("get status with paired token: %v", err)
+	}
+	defer statusResp.Body.Close()
+	if statusResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK with paired token, got %d", statusResp.StatusCode)
+	}
+	if provider.lastID != "mach-77" {
+		t.Fatalf("expected persisted host ID mach-77, got %q", provider.lastID)
+	}
+
+	// Re-pairing revokes the prior active session token.
+	if err := st.SetPairingSecret("pair-code-2"); err != nil {
+		t.Fatalf("set second pairing secret: %v", err)
+	}
+	pairResp2, err := srv.Client().Post(srv.URL+"/pair", "application/json", bytes.NewBufferString(`{"code":"pair-code-2"}`))
+	if err != nil {
+		t.Fatalf("post second /pair: %v", err)
+	}
+	defer pairResp2.Body.Close()
+	if pairResp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on second /pair, got %d", pairResp2.StatusCode)
+	}
+	var secondPair struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(pairResp2.Body).Decode(&secondPair); err != nil {
+		t.Fatalf("decode second pair response: %v", err)
+	}
+
+	oldReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/status", nil)
+	oldReq.Header.Set("Authorization", "Bearer "+firstPair.Token)
+	oldResp, err := srv.Client().Do(oldReq)
+	if err != nil {
+		t.Fatalf("get status with revoked token: %v", err)
+	}
+	_ = oldResp.Body.Close()
+	if oldResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked prior token, got %d", oldResp.StatusCode)
+	}
+
+	// Simulate controller restart with a new Store and Handler on the same data directory.
+	restartedStore, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	restartedSrv := httptest.NewServer(server.NewHandler(server.Config{
+		Provider: provider,
+		Store:    restartedStore,
+	}))
+	defer restartedSrv.Close()
+
+	newReq, _ := http.NewRequest(http.MethodGet, restartedSrv.URL+"/status", nil)
+	newReq.Header.Set("Authorization", "Bearer "+secondPair.Token)
+	newResp, err := restartedSrv.Client().Do(newReq)
+	if err != nil {
+		t.Fatalf("get status after restart: %v", err)
+	}
+	_ = newResp.Body.Close()
+	if newResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK after restart with active token, got %d", newResp.StatusCode)
+	}
+}
+
+func TestPairRejectsInvalidMethodsAndMalformedPayloads(t *testing.T) {
+	t.Parallel()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := st.SetPairingSecret("valid-code"); err != nil {
+		t.Fatalf("set pairing secret: %v", err)
+	}
+
+	srv := httptest.NewServer(server.NewHandler(server.Config{
+		Store: st,
+	}))
+	defer srv.Close()
+
+	getResp, err := srv.Client().Get(srv.URL + "/pair")
+	if err != nil {
+		t.Fatalf("GET /pair: %v", err)
+	}
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 Method Not Allowed, got %d", getResp.StatusCode)
+	}
+
+	badPayloads := []string{``, `{not-json`, `{"code":""}`, `{"code":"   "}`}
+	for _, payload := range badPayloads {
+		resp, err := srv.Client().Post(srv.URL+"/pair", "application/json", bytes.NewBufferString(payload))
+		if err != nil {
+			t.Fatalf("POST /pair %q: %v", payload, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("payload %q: expected 400 Bad Request, got %d", payload, resp.StatusCode)
+		}
+	}
+
+	wrongResp, err := srv.Client().Post(srv.URL+"/pair", "application/json", bytes.NewBufferString(`{"code":"wrong"}`))
+	if err != nil {
+		t.Fatalf("POST /pair wrong code: %v", err)
+	}
+	_ = wrongResp.Body.Close()
+	if wrongResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for wrong code, got %d", wrongResp.StatusCode)
 	}
 }
 

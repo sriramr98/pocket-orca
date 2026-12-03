@@ -91,4 +91,112 @@ void main() {
       );
     });
   });
+
+  group('HttpControllerPairingClient', () {
+    test('posts pairing code to POST /pair and returns credentials', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      late String receivedMethod;
+      late String receivedPath;
+      late String? receivedAuth;
+      late Map<String, dynamic> receivedBody;
+
+      server.listen((request) async {
+        receivedMethod = request.method;
+        receivedPath = request.uri.path;
+        receivedAuth = request.headers.value(HttpHeaders.authorizationHeader);
+        final raw = await utf8.decoder.bind(request).join();
+        receivedBody = jsonDecode(raw) as Map<String, dynamic>;
+
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({
+          'token': 'new-session-token',
+          'host_id': 'mach-1',
+        }));
+        await request.response.close();
+      });
+
+      final pairingClient = HttpControllerPairingClient();
+      addTearDown(pairingClient.close);
+
+      final baseUrl = Uri.parse('http://127.0.0.1:${server.port}');
+      final creds = await pairingClient.pair(
+        controllerUrl: baseUrl,
+        pairingCode: 'one-time-code',
+      );
+
+      expect(receivedMethod, 'POST');
+      expect(receivedPath, '/pair');
+      expect(receivedAuth, isNull);
+      expect(receivedBody['code'], 'one-time-code');
+      expect(creds.controllerUrl, baseUrl);
+      expect(creds.authToken, 'new-session-token');
+    });
+
+    test('throws ControllerException on rejected pairing code or bad response', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      var statusCode = HttpStatus.unauthorized;
+      var body = '{"error":"invalid pairing code"}';
+
+      server.listen((request) async {
+        request.response.statusCode = statusCode;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(body);
+        await request.response.close();
+      });
+
+      final pairingClient = HttpControllerPairingClient();
+      addTearDown(pairingClient.close);
+
+      final baseUrl = Uri.parse('http://127.0.0.1:${server.port}');
+
+      await expectLater(
+        pairingClient.pair(controllerUrl: baseUrl, pairingCode: 'used-code'),
+        throwsA(
+          isA<ControllerException>().having((e) => e.statusCode, 'statusCode', 401),
+        ),
+      );
+
+      statusCode = HttpStatus.ok;
+      body = '{"token":""}';
+      await expectLater(
+        pairingClient.pair(controllerUrl: baseUrl, pairingCode: 'code'),
+        throwsA(isA<ControllerException>()),
+      );
+    });
+  });
+
+  group('parseControllerPairingPayload', () {
+    test('parses JSON and custom-scheme QR payloads', () {
+      final jsonPayload = parseControllerPairingPayload(
+        '{"url":"https://ctrl.fly.dev","code":"secret-1"}',
+      );
+      expect(jsonPayload.controllerUrl, Uri.parse('https://ctrl.fly.dev'));
+      expect(jsonPayload.pairingCode, 'secret-1');
+
+      final uriPayload = parseControllerPairingPayload(
+        'hosted-orca://pair?url=https%3A%2F%2Fctrl.fly.dev&code=secret-2',
+      );
+      expect(uriPayload.controllerUrl, Uri.parse('https://ctrl.fly.dev'));
+      expect(uriPayload.pairingCode, 'secret-2');
+    });
+
+    test('rejects invalid QR payloads and non-http URLs', () {
+      expect(
+        () => parseControllerPairingPayload('not-valid'),
+        throwsFormatException,
+      );
+      expect(
+        () => parseControllerPairingPayload('{"url":"ftp://ctrl.fly.dev","code":"a"}'),
+        throwsFormatException,
+      );
+      expect(
+        () => parseControllerPairingPayload('{"url":"https://ctrl.fly.dev","code":""}'),
+        throwsFormatException,
+      );
+    });
+  });
 }

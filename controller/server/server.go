@@ -5,16 +5,19 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/hosted-orca/controller/hostprovider"
+	"github.com/hosted-orca/controller/store"
 )
 
-// Config sets the Host Provider, Orca Host ID, and bearer authentication for the server.
+// Config sets the Host Provider, persistent store, Orca Host ID, and bearer authentication for the server.
 type Config struct {
 	HostID        string
 	Provider      hostprovider.HostProvider
+	Store         *store.Store
 	AuthToken     string
 	ValidateToken func(token string) bool
 }
@@ -22,6 +25,16 @@ type Config struct {
 type statusResponse struct {
 	Status hostprovider.HostState `json:"status"`
 	HostID string                 `json:"host_id,omitempty"`
+}
+
+type pairRequest struct {
+	Code string `json:"code"`
+}
+
+type pairResponse struct {
+	Token    string `json:"token"`
+	HostID   string `json:"host_id,omitempty"`
+	VolumeID string `json:"volume_id,omitempty"`
 }
 
 type errorResponse struct {
@@ -32,10 +45,15 @@ type errorResponse struct {
 func NewHandler(cfg Config) http.Handler {
 	validate := cfg.ValidateToken
 	if validate == nil {
-		validate = staticTokenValidator(cfg.AuthToken)
+		if cfg.Store != nil {
+			validate = cfg.Store.ValidateSessionToken
+		} else {
+			validate = staticTokenValidator(cfg.AuthToken)
+		}
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/pair", handlePair(cfg.Store))
 	mux.HandleFunc("/status", withBearerAuth(validate, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, errorResponse{Error: "method not allowed"})
@@ -46,7 +64,14 @@ func NewHandler(cfg Config) http.Handler {
 			return
 		}
 
-		status, err := cfg.Provider.Status(r.Context(), cfg.HostID)
+		hostID := cfg.HostID
+		if cfg.Store != nil {
+			if storedHostID, _ := cfg.Store.HostMetadata(); storedHostID != "" {
+				hostID = storedHostID
+			}
+		}
+
+		status, err := cfg.Provider.Status(r.Context(), hostID)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to query orca host status"})
 			return
@@ -59,6 +84,49 @@ func NewHandler(cfg Config) http.Handler {
 	}))
 
 	return mux
+}
+
+func handlePair(st *store.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, errorResponse{Error: "method not allowed"})
+			return
+		}
+		if st == nil {
+			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "pairing store is not configured"})
+			return
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var req pairRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid pairing request"})
+			return
+		}
+
+		code := strings.TrimSpace(req.Code)
+		if code == "" {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "pairing code is required"})
+			return
+		}
+
+		token, err := st.ExchangePairingSecret(code)
+		if err != nil {
+			if errors.Is(err, store.ErrInvalidPairingSecret) {
+				writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid pairing code"})
+				return
+			}
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to persist controller pairing session"})
+			return
+		}
+
+		hostID, volumeID := st.HostMetadata()
+		writeJSON(w, http.StatusOK, pairResponse{
+			Token:    token,
+			HostID:   hostID,
+			VolumeID: volumeID,
+		})
+	}
 }
 
 func withBearerAuth(validate func(string) bool, next http.HandlerFunc) http.HandlerFunc {
