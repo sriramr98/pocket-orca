@@ -20,12 +20,18 @@ const stateFileName = "controller-state.json"
 // ErrInvalidPairingSecret reports a missing, incorrect, or already-used pairing secret.
 var ErrInvalidPairingSecret = errors.New("invalid pairing secret")
 
+type pendingReplacedHost struct {
+	HostID   string `json:"host_id,omitempty"`
+	VolumeID string `json:"volume_id,omitempty"`
+}
+
 type persistedState struct {
-	HostID                  string `json:"host_id,omitempty"`
-	VolumeID                string `json:"volume_id,omitempty"`
-	PairingSecretHash       string `json:"pairing_secret_hash,omitempty"`
-	SeededPairingSecretHash string `json:"seeded_pairing_secret_hash,omitempty"`
-	SessionTokenHash        string `json:"session_token_hash,omitempty"`
+	HostID                  string               `json:"host_id,omitempty"`
+	VolumeID                string               `json:"volume_id,omitempty"`
+	PendingReplacedHost     *pendingReplacedHost `json:"pending_replaced_host,omitempty"`
+	PairingSecretHash       string               `json:"pairing_secret_hash,omitempty"`
+	SeededPairingSecretHash string               `json:"seeded_pairing_secret_hash,omitempty"`
+	SessionTokenHash        string               `json:"session_token_hash,omitempty"`
 }
 
 // Store persists Controller Pairing hashes and Orca Host identifiers on disk.
@@ -126,6 +132,55 @@ func (s *Store) HostMetadata() (hostID string, volumeID string) {
 	defer s.mu.Unlock()
 
 	return s.state.HostID, s.state.VolumeID
+}
+
+// RecordHostReplacement updates the active Orca Host machine and volume IDs and
+// saves the previous resource IDs until explicit deletion confirmation.
+func (s *Store) RecordHostReplacement(newHostID, newVolumeID, oldHostID, oldVolumeID string) error {
+	if newHostID == "" || newVolumeID == "" {
+		return errors.New("new host ID and volume ID are required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.state.HostID = newHostID
+	s.state.VolumeID = newVolumeID
+	if oldHostID != "" || oldVolumeID != "" {
+		s.state.PendingReplacedHost = &pendingReplacedHost{
+			HostID:   oldHostID,
+			VolumeID: oldVolumeID,
+		}
+	} else {
+		s.state.PendingReplacedHost = nil
+	}
+	return s.saveLocked()
+}
+
+// PendingReplacement returns the previous Orca Host machine and volume IDs
+// waiting for explicit deletion confirmation.
+func (s *Store) PendingReplacement() (hostID string, volumeID string, hasPending bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.state.PendingReplacedHost == nil {
+		return "", "", false
+	}
+	if s.state.PendingReplacedHost.HostID == "" && s.state.PendingReplacedHost.VolumeID == "" {
+		return "", "", false
+	}
+	return s.state.PendingReplacedHost.HostID, s.state.PendingReplacedHost.VolumeID, true
+}
+
+// ClearPendingReplacement removes the pending replaced Orca Host IDs after deletion.
+func (s *Store) ClearPendingReplacement() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.state.PendingReplacedHost == nil {
+		return nil
+	}
+	s.state.PendingReplacedHost = nil
+	return s.saveLocked()
 }
 
 // ExchangePairingSecret validates a one-time pairing secret, invalidates it,

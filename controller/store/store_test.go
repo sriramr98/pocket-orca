@@ -169,3 +169,57 @@ func TestStorePersistsHostMetadataAndSeedsPairingSecretIdempotently(t *testing.T
 		t.Fatal("expected rotated token to be valid")
 	}
 }
+
+func TestStorePersistsAndClearsHostReplacementStateAcrossReload(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := st.SeedHostMetadata("mach-old", "vol-old"); err != nil {
+		t.Fatalf("seed host metadata: %v", err)
+	}
+
+	if _, _, ok := st.PendingReplacement(); ok {
+		t.Fatal("expected no pending replacement initially")
+	}
+
+	if err := st.RecordHostReplacement("mach-new", "vol-new", "mach-old", "vol-old"); err != nil {
+		t.Fatalf("record host replacement: %v", err)
+	}
+
+	reloaded, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	if err := reloaded.SeedHostMetadata("mach-old", "vol-old"); err != nil {
+		t.Fatalf("reseed original metadata after reload: %v", err)
+	}
+
+	hostID, volumeID := reloaded.HostMetadata()
+	if hostID != "mach-new" || volumeID != "vol-new" {
+		t.Fatalf("expected updated metadata (mach-new, vol-new), got (%q, %q)", hostID, volumeID)
+	}
+	oldHostID, oldVolumeID, ok := reloaded.PendingReplacement()
+	if !ok || oldHostID != "mach-old" || oldVolumeID != "vol-old" {
+		t.Fatalf("expected pending replacement (mach-old, vol-old, true), got (%q, %q, %v)", oldHostID, oldVolumeID, ok)
+	}
+
+	if err := reloaded.ClearPendingReplacement(); err != nil {
+		t.Fatalf("clear pending replacement: %v", err)
+	}
+
+	reloadedAgain, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen store after clear: %v", err)
+	}
+	if _, _, ok := reloadedAgain.PendingReplacement(); ok {
+		t.Fatal("expected pending replacement to be cleared across reload")
+	}
+	hostID, volumeID = reloadedAgain.HostMetadata()
+	if hostID != "mach-new" || volumeID != "vol-new" {
+		t.Fatalf("expected active metadata preserved after clear, got (%q, %q)", hostID, volumeID)
+	}
+}

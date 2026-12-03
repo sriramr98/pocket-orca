@@ -174,6 +174,132 @@ void main() {
         ),
       );
     });
+
+    test('parses pending_replacement and volume_id from GET /status', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({
+          'status': 'started',
+          'host_id': 'mach-new',
+          'volume_id': 'vol-new',
+          'pending_replacement': {
+            'host_id': 'mach-old',
+            'volume_id': 'vol-old',
+          },
+        }));
+        await request.response.close();
+      });
+
+      final client = HttpControllerClient(
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}'),
+        authToken: 'session-token-123',
+      );
+      addTearDown(client.close);
+
+      final status = await client.fetchStatus();
+      expect(status.state, OrcaHostState.started);
+      expect(status.hostId, 'mach-new');
+      expect(status.volumeId, 'vol-new');
+      expect(status.pendingReplacement?.hostId, 'mach-old');
+      expect(status.pendingReplacement?.volumeId, 'vol-old');
+    });
+
+    test('lists snapshots, creates snapshot, replaces host, and deletes old host',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      final recorded = <(String, String, String?, String)>[];
+      server.listen((request) async {
+        final rawBody = await utf8.decoder.bind(request).join();
+        recorded.add((
+          request.method,
+          request.uri.path,
+          request.headers.value(HttpHeaders.authorizationHeader),
+          rawBody,
+        ));
+        request.response.headers.contentType = ContentType.json;
+        if (request.method == 'GET' && request.uri.path == '/snapshots') {
+          request.response.write(jsonEncode({
+            'volume_id': 'vol-1',
+            'snapshots': [
+              {
+                'id': 'vs_1',
+                'status': 'created',
+                'size_bytes': 1024,
+                'created_at': '2026-12-03T05:00:00Z',
+              },
+            ],
+          }));
+        } else if (request.method == 'POST' && request.uri.path == '/snapshots') {
+          request.response.write(jsonEncode({
+            'snapshot': {
+              'id': 'vs_new',
+              'status': 'waiting',
+              'size_bytes': 2048,
+              'created_at': '2026-12-03T05:05:00Z',
+            },
+          }));
+        } else if (request.method == 'POST' && request.uri.path == '/replace') {
+          request.response.write(jsonEncode({
+            'host_id': 'mach-2',
+            'volume_id': 'vol-2',
+            'pending_replacement': {
+              'host_id': 'mach-1',
+              'volume_id': 'vol-1',
+            },
+          }));
+        } else if (request.method == 'DELETE' &&
+            request.uri.path == '/replace/old') {
+          request.response.write(jsonEncode({
+            'deleted_host_id': 'mach-1',
+            'deleted_volume_id': 'vol-1',
+          }));
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+
+      final client = HttpControllerClient(
+        baseUrl: Uri.parse('http://127.0.0.1:${server.port}'),
+        authToken: 'session-token-123',
+      );
+      addTearDown(client.close);
+
+      final snapshots = await client.listSnapshots();
+      expect(snapshots, hasLength(1));
+      expect(snapshots.first.id, 'vs_1');
+      expect(snapshots.first.status, 'created');
+      expect(snapshots.first.sizeBytes, 1024);
+
+      final created = await client.createSnapshot();
+      expect(created.id, 'vs_new');
+      expect(created.status, 'waiting');
+
+      final replaced = await client.replaceHost('vs_1');
+      expect(replaced.hostId, 'mach-2');
+      expect(replaced.volumeId, 'vol-2');
+      expect(replaced.pendingReplacement?.hostId, 'mach-1');
+      expect(replaced.pendingReplacement?.volumeId, 'vol-1');
+
+      await client.confirmDeleteReplaced();
+
+      expect(recorded, [
+        ('GET', '/snapshots', 'Bearer session-token-123', ''),
+        ('POST', '/snapshots', 'Bearer session-token-123', ''),
+        (
+          'POST',
+          '/replace',
+          'Bearer session-token-123',
+          '{"snapshot_id":"vs_1"}',
+        ),
+        ('DELETE', '/replace/old', 'Bearer session-token-123', ''),
+      ]);
+    });
   });
 
   group('HttpControllerPairingClient', () {
