@@ -17,6 +17,7 @@ import (
 
 	"github.com/hosted-orca/setup/config"
 	"github.com/hosted-orca/setup/flyapi"
+	"github.com/hosted-orca/setup/manifest"
 	"github.com/hosted-orca/setup/pairing"
 )
 
@@ -100,6 +101,7 @@ type Options struct {
 	RepoRoot          string
 	GitHubPAT         string
 	SkipHostBootstrap bool
+	Manifest          *manifest.Manifest
 }
 
 // SetupPlan describes the resolved Fly Apps and Fly Volumes for an Installation.
@@ -331,6 +333,12 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 	if !opts.SkipHostBootstrap {
 		orcaPairingURL, err = bootstrapOrcaHost(ctx, deps, out, plan.HostApp, hostMachine.ID, opts.GitHubPAT)
 		if err != nil {
+			return SetupResult{}, err
+		}
+	}
+
+	if opts.Manifest != nil {
+		if err := applyConfiguration(ctx, deps, out, plan.HostApp, opts.Manifest); err != nil {
 			return SetupResult{}, err
 		}
 	}
@@ -602,6 +610,19 @@ func createOrcaPairingOffer(ctx context.Context, runner CommandRunner, out io.Wr
 	}
 	fmt.Fprintln(out, "")
 	return pairingURL, nil
+}
+
+func applyConfiguration(ctx context.Context, deps Dependencies, out io.Writer, hostApp string, m *manifest.Manifest) error {
+	script := m.ConfigurationPlan().RenderScript()
+	if script == "" {
+		return nil
+	}
+	fmt.Fprintln(out, "Applying Configuration to Host State...")
+	_, stderr, err := runHostSSH(ctx, deps.Runner, hostApp, script, nil, false, nil)
+	if err != nil {
+		return fmt.Errorf("apply Configuration to Host State: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	return nil
 }
 
 func runHostSSH(
