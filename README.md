@@ -2,7 +2,7 @@
 
 Hosted Orca lets one user run persistent coding agents and **Orca Workspaces** on a remote **Orca Host** and control its lifecycle from a phone, without keeping a laptop powered on.
 
-> **Status:** Design and specification complete. No application code exists yet.
+> **Status:** MVP implementation complete on branch `feat/hosted-orca-mvp` (Go, Flutter, and container entrypoint checks pass; live Fly.io deployment awaits Mac setup).
 
 ## How the MVP Works
 
