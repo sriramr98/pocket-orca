@@ -277,3 +277,39 @@ func TestCreateAppDeployTokenAndManageMachines(t *testing.T) {
 		t.Fatalf("expected RestartMachine to call /restart")
 	}
 }
+
+func TestClientRefreshesTokenViaTokenFunc(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	var authHeaders []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"regions":[{"code":"sin","deprecated":false}]}`))
+	}))
+	defer srv.Close()
+
+	client := flyapi.NewClient(flyapi.Config{
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+		TokenFunc: func(context.Context) (string, error) {
+			calls++
+			if calls == 1 {
+				return "token-1", nil
+			}
+			return "token-2", nil
+		},
+	})
+
+	if _, err := client.ResolveRegion(context.Background(), "sin"); err != nil {
+		t.Fatalf("first ResolveRegion error: %v", err)
+	}
+	if _, err := client.ResolveRegion(context.Background(), "sin"); err != nil {
+		t.Fatalf("second ResolveRegion error: %v", err)
+	}
+
+	if len(authHeaders) != 2 || authHeaders[0] != "Bearer token-1" || authHeaders[1] != "Bearer token-2" {
+		t.Fatalf("expected refreshed auth headers, got %+v", authHeaders)
+	}
+}

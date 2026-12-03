@@ -219,7 +219,7 @@ test_live_lock_refuses_launch_without_deleting_lock() {
   local stub_bin="${tmp_root}/bin"
   local stub_log="${tmp_root}/orca.log"
   local user_data="${data_dir}/home/.config/orca"
-  local lock_file="${user_data}/orcad-instance.lock"
+  local lock_file="${user_data}/orcad.lock"
 
   echo "boot-111" > "$boot_id_file"
   mkdir -p "$user_data"
@@ -264,7 +264,7 @@ test_local_dead_lock_or_prior_boot_allows_launch() {
   local stub_bin="${tmp_root}/bin"
   local stub_log="${tmp_root}/orca.log"
   local user_data="${data_dir}/home/.config/orca"
-  local lock_file="${user_data}/orcad-instance.lock"
+  local lock_file="${user_data}/orcad.lock"
 
   echo "boot-222" > "$boot_id_file"
   mkdir -p "$user_data"
@@ -293,6 +293,26 @@ test_local_dead_lock_or_prior_boot_allows_launch() {
 
   line2="$(sed -n '2p' "$stub_log")"
   assert_matches "^ARGS:serve --supervise --no-pairing " "$line2" "dead-PID local lock must allow serve to reclaim locally"
+  if [[ -e "$lock_file" ]]; then
+    fail "verified stale lock must be removed before launching serve"
+    return 1
+  fi
+
+  # A zero-byte lock file left by a live-volume snapshot must also be cleared cleanly.
+  : > "$stub_log"
+  : > "$lock_file"
+  ORCA_DATA_DIR="$data_dir" \
+  ORCA_MACHINE_ID_PATH="$os_machine_id" \
+  ORCA_BOOT_ID_PATH="$boot_id_file" \
+  ORCA_BIN="${stub_bin}/orca-ide" \
+    "$ENTRYPOINT" >/dev/null 2>&1
+
+  line2="$(sed -n '2p' "$stub_log")"
+  assert_matches "^ARGS:serve --supervise --no-pairing " "$line2" "empty zero-byte lock must allow serve to launch"
+  if [[ -e "$lock_file" ]]; then
+    fail "empty zero-byte lock must be removed before launching serve"
+    return 1
+  fi
 
   echo "PASS: dead or prior-boot lock allows launch"
 }
@@ -304,7 +324,7 @@ test_corrupt_lock_refuses_launch() {
   local stub_bin="${tmp_root}/bin"
   local stub_log="${tmp_root}/orca.log"
   local user_data="${data_dir}/home/.config/orca"
-  local lock_file="${user_data}/orcad-instance.lock"
+  local lock_file="${user_data}/orcad.lock"
 
   mkdir -p "$user_data"
   echo "not-json" > "$lock_file"
@@ -356,7 +376,7 @@ test_dockerfile_contract() {
     "sha256sum -c" \
     "HOME=/data/home" \
     "TMPDIR=/tmp" \
-    'ENTRYPOINT ["/usr/bin/tini", "--"]' \
+    'ENTRYPOINT ["/usr/bin/tini", "-s", "--"]' \
     'CMD ["/usr/local/bin/orca-host-entrypoint"]'; do
     if [[ "$content" != *"$required"* ]]; then
       fail "Dockerfile missing required directive or dependency: ${required}"
@@ -400,6 +420,29 @@ test_persisted_host_env_loads_gh_token() {
   echo "PASS: persisted Host State env exports GH_TOKEN"
 }
 
+test_machine_id_from_kernel_uuid_strips_hyphens() {
+  local tmp_root="${TEST_TMP_ROOT}"
+  local data_dir="${tmp_root}/data"
+  local os_machine_id="${tmp_root}/etc-machine-id"
+  local uuid_file="${tmp_root}/uuid"
+  local stub_bin="${tmp_root}/bin"
+  local stub_log="${tmp_root}/orca.log"
+
+  printf '12345678-90ab-cdef-1234-567890abcdef\n' > "$uuid_file"
+  make_stub_orca "$stub_bin" "$stub_log" 4
+
+  ORCA_DATA_DIR="$data_dir" \
+  ORCA_MACHINE_ID_PATH="$os_machine_id" \
+  ORCA_UUID_PATH="$uuid_file" \
+  ORCA_BIN="${stub_bin}/orca-ide" \
+    "$ENTRYPOINT" >/dev/null 2>&1
+
+  assert_eq "1234567890abcdef1234567890abcdef" "$(cat "${data_dir}/machine-id")" "UUID-derived machine-id must strip hyphens and newline"
+  assert_eq "1234567890abcdef1234567890abcdef" "$(cat "$os_machine_id")" "OS machine-id must match UUID-derived machine-id"
+
+  echo "PASS: kernel uuid machine-id generation strips hyphens cleanly"
+}
+
 run_test() {
   local name="$1"
   local test_tmp
@@ -425,6 +468,7 @@ run_test test_local_dead_lock_or_prior_boot_allows_launch
 run_test test_corrupt_lock_refuses_launch
 run_test test_dockerfile_contract
 run_test test_persisted_host_env_loads_gh_token
+run_test test_machine_id_from_kernel_uuid_strips_hyphens
 
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 [[ "$FAIL_COUNT" -eq 0 ]]

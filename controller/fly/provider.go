@@ -23,7 +23,7 @@ const (
 	defaultVolumeName   = "orca_data"
 	defaultVolumeSizeGB = 40
 	defaultPollInterval = 1 * time.Second
-	defaultPollTimeout  = 60 * time.Second
+	defaultPollTimeout  = 120 * time.Second
 )
 
 // Config sets the Fly.io app, token, and HTTP client options for Provider.
@@ -82,7 +82,7 @@ func NewProvider(cfg Config) *Provider {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 60 * time.Second}
 	}
 	return &Provider{
 		appName:      cfg.AppName,
@@ -332,7 +332,44 @@ func (p *Provider) CreateSnapshot(ctx context.Context, volumeID string) (hostpro
 	if err := p.doJSON(ctx, http.MethodPost, endpoint, nil, &raw); err != nil {
 		return hostprovider.Snapshot{}, fmt.Errorf("create fly volume snapshot: %w", err)
 	}
-	return raw.toSnapshot(), nil
+	snap := raw.toSnapshot()
+	if strings.TrimSpace(snap.ID) != "" && strings.TrimSpace(snap.Status) != "" {
+		return snap, nil
+	}
+
+	// Fly.io POST /snapshots can return an empty body after queueing the snapshot.
+	listed, err := p.ListSnapshots(ctx, volumeID)
+	if err == nil {
+		if resolved, ok := pickCreatedSnapshot(listed); ok {
+			return resolved, nil
+		}
+	}
+	if strings.TrimSpace(snap.ID) == "" {
+		snap.ID = "pending"
+	}
+	if strings.TrimSpace(snap.Status) == "" {
+		snap.Status = "waiting"
+	}
+	return snap, nil
+}
+
+func pickCreatedSnapshot(snapshots []hostprovider.Snapshot) (hostprovider.Snapshot, bool) {
+	if len(snapshots) == 0 {
+		return hostprovider.Snapshot{}, false
+	}
+	for i := len(snapshots) - 1; i >= 0; i-- {
+		s := strings.ToLower(strings.TrimSpace(snapshots[i].Status))
+		if s == "waiting" || s == "running" {
+			return snapshots[i], true
+		}
+	}
+	newest := snapshots[len(snapshots)-1]
+	for _, item := range snapshots {
+		if item.CreatedAt.After(newest.CreatedAt) {
+			newest = item
+		}
+	}
+	return newest, true
 }
 
 type flyVolume struct {
@@ -558,7 +595,10 @@ func (p *Provider) waitForVolumeCreated(ctx context.Context, vol flyVolume) erro
 
 		var polled flyVolume
 		if err := p.doJSON(ctx, http.MethodGet, endpoint, nil, &polled); err != nil {
-			return fmt.Errorf("poll fly volume %s: %w", vol.ID, err)
+			if time.Now().After(deadline) {
+				return fmt.Errorf("poll fly volume %s: %w", vol.ID, err)
+			}
+			continue
 		}
 		state = strings.ToLower(strings.TrimSpace(polled.State))
 		if state == "created" {

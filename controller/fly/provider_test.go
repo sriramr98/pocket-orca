@@ -620,6 +620,46 @@ func TestFlyProviderCreateSnapshotTriggersSnapshotAndPropagatesErrors(t *testing
 			t.Fatal("expected error for HTTP 500")
 		}
 	})
+
+	t.Run("resolves snapshot from list when POST returns empty body", func(t *testing.T) {
+		t.Parallel()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/apps/orca-host-app/volumes/vol_abc/snapshots" {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method == http.MethodPost {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`[
+					{"id":"vs_old","status":"created","size":4096,"created_at":"2026-12-03T01:00:00Z"},
+					{"id":"vs_queued","status":"running","size":0,"created_at":"0001-01-01T00:00:00Z"}
+				]`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		provider := fly.NewProvider(fly.Config{
+			AppName:    "orca-host-app",
+			APIToken:   "FlyV1 fm2_testtoken",
+			BaseURL:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+
+		snap, err := provider.CreateSnapshot(context.Background(), "vol_abc")
+		if err != nil {
+			t.Fatalf("CreateSnapshot returned unexpected error: %v", err)
+		}
+		if snap.ID != "vs_queued" || snap.Status != "running" {
+			t.Fatalf("expected vs_queued/running from list fallback, got %+v", snap)
+		}
+	})
 }
 
 func TestFlyProviderReplaceHostCreatesVolumePollsUntilCreatedAndCreatesMachine(t *testing.T) {

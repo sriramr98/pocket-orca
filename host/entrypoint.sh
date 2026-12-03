@@ -6,6 +6,7 @@ set -eu
 ORCA_DATA_DIR="${ORCA_DATA_DIR:-/data}"
 ORCA_MACHINE_ID_PATH="${ORCA_MACHINE_ID_PATH:-/etc/machine-id}"
 ORCA_BOOT_ID_PATH="${ORCA_BOOT_ID_PATH:-/proc/sys/kernel/random/boot_id}"
+ORCA_UUID_PATH="${ORCA_UUID_PATH:-/proc/sys/kernel/random/uuid}"
 ORCA_BIN="${ORCA_BIN:-orca-ide}"
 
 configure_host_state() {
@@ -46,8 +47,8 @@ is_valid_machine_id() {
 }
 
 generate_machine_id() {
-  if [ -r /proc/sys/kernel/random/uuid ]; then
-    tr -d '-\n' < /proc/sys/kernel/random/uuid
+  if [ -r "$ORCA_UUID_PATH" ]; then
+    tr -d '\n-' < "$ORCA_UUID_PATH"
     return 0
   fi
   od -An -tx1 -N16 /dev/urandom | tr -d ' \n'
@@ -92,9 +93,21 @@ is_pid_alive() {
 }
 
 verify_local_lock_safe() {
-  lock_file="${ORCA_USER_DATA_ROOT}/orcad-instance.lock"
-  if [ ! -f "$lock_file" ]; then
+  lock_file=""
+  for candidate in "${ORCA_USER_DATA_ROOT}/orcad.lock" "${ORCA_USER_DATA_ROOT}/orcad-instance.lock"; do
+    if [ -e "$candidate" ]; then
+      lock_file="$candidate"
+      break
+    fi
+  done
+  if [ -z "$lock_file" ]; then
     return 1
+  fi
+
+  if [ ! -s "$lock_file" ]; then
+    # An empty zero-byte lock file (for example from a live-volume snapshot) holds no active owner.
+    rm -f "$lock_file"
+    return 0
   fi
 
   lock_json="$(tr -d '\r\n' < "$lock_file")"
@@ -112,7 +125,8 @@ verify_local_lock_safe() {
   fi
 
   if [ -n "$lock_boot_id" ] && [ -n "$current_boot_id" ] && [ "$lock_boot_id" != "$current_boot_id" ]; then
-    # The lock belongs to an earlier boot, so Orca can reclaim it safely.
+    # The lock belongs to an earlier boot, so remove it safely.
+    rm -f "$lock_file"
     return 0
   fi
 
@@ -121,7 +135,8 @@ verify_local_lock_safe() {
     return 3
   fi
 
-  # The lock holder process is dead in this boot, so Orca can reclaim it safely.
+  # The lock holder process is dead in this boot, so remove it safely.
+  rm -f "$lock_file"
   return 0
 }
 
@@ -148,4 +163,7 @@ reclaim_stale_lock() {
 configure_host_state
 ensure_machine_id
 reclaim_stale_lock
+if [ -n "${ORCA_HOST_HELPER_TOKEN:-}" ] && command -v orca-host-helper >/dev/null 2>&1; then
+  orca-host-helper &
+fi
 exec "$ORCA_BIN" serve --supervise --no-pairing "$@"

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/hosted-orca/setup/config"
 	"github.com/hosted-orca/setup/flyapi"
@@ -51,6 +53,7 @@ func runCLI(
 		hostApp           = fs.String("host-app", "", "Fly App name for the Orca Host")
 		orgSlug           = fs.String("org", "personal", "Fly organization slug")
 		region            = fs.String("region", config.DefaultRegion, "Fly region: sin or bom (falls back to sin)")
+		hostVolumeGB      = fs.Int("host-volume-gb", 40, "Orca Host Fly Volume size in GB (1-5 on Fly Free plan, 40 default)")
 		repoRoot          = fs.String("repo-root", "", "Path to the Hosted Orca repository root")
 		flyToken          = fs.String("fly-token", "", "Fly API token (defaults to FLY_API_TOKEN or fly auth token)")
 		githubPAT         = fs.String("github-pat", "", "Fine-grained GitHub PAT for selected repositories")
@@ -63,6 +66,10 @@ func runCLI(
 	validatedRegion, err := config.ValidateRegion(*region)
 	if err != nil {
 		return err
+	}
+
+	if *hostVolumeGB <= 0 {
+		return errors.New("Orca Host Fly Volume size must be greater than 0 GB")
 	}
 
 	inReader := bufio.NewReader(stdin)
@@ -91,22 +98,26 @@ func runCLI(
 		return errors.New("Orca Host Fly App name is required")
 	}
 
-	token := resolveFlyToken(ctx, *flyToken, getenv, runner)
-	if token == "" {
+	tokenFunc, initialToken := resolveFlyTokenSource(ctx, *flyToken, getenv, runner)
+	if initialToken == "" {
 		return errors.New("Fly API token is required; run fly auth login or set FLY_API_TOKEN")
 	}
 
 	cwd, _ := os.Getwd()
 	resolvedRoot := resolveRepoRoot(*repoRoot, cwd)
 
-	if newFlyClient == nil {
-		newFlyClient = func(tok string) installer.FlyClient {
-			return flyapi.NewClient(flyapi.Config{APIToken: tok})
-		}
+	var flyClient installer.FlyClient
+	if newFlyClient != nil {
+		flyClient = newFlyClient(initialToken)
+	} else {
+		flyClient = flyapi.NewClient(flyapi.Config{
+			APIToken:  initialToken,
+			TokenFunc: tokenFunc,
+		})
 	}
 
 	result, err := installer.Run(ctx, installer.Dependencies{
-		Fly:    newFlyClient(token),
+		Fly:    flyClient,
 		Runner: runner,
 		In:     inReader,
 		Out:    stdout,
@@ -115,6 +126,7 @@ func runCLI(
 		HostApp:           hostAppName,
 		OrgSlug:           *orgSlug,
 		Region:            validatedRegion,
+		HostVolumeSizeGB:  *hostVolumeGB,
 		RepoRoot:          resolvedRoot,
 		GitHubPAT:         *githubPAT,
 		SkipHostBootstrap: *skipHostBootstrap,
@@ -138,24 +150,53 @@ func promptLine(reader *bufio.Reader, out io.Writer, prompt string) (string, err
 	return strings.TrimSpace(line), nil
 }
 
-func resolveFlyToken(
+func resolveFlyTokenSource(
 	ctx context.Context,
 	flagToken string,
 	getenv func(string) string,
 	runner installer.CommandRunner,
-) string {
+) (func(context.Context) (string, error), string) {
 	for _, candidate := range []string{
 		flagToken,
 		getenv("FLY_API_TOKEN"),
 		getenv("FLY_ACCESS_TOKEN"),
 	} {
 		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-			return trimmed
+			return nil, trimmed
 		}
 	}
 	if runner == nil {
-		return ""
+		return nil, ""
 	}
+	initial := fetchCLIFlyToken(ctx, runner)
+	if initial == "" {
+		return nil, ""
+	}
+
+	const refreshInterval = 30 * time.Second
+	var (
+		mu         sync.Mutex
+		cached     = initial
+		fetchedAt  = time.Now()
+	)
+	tokenFunc := func(callCtx context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(fetchedAt) < refreshInterval && cached != "" {
+			return cached, nil
+		}
+		refreshed := fetchCLIFlyToken(callCtx, runner)
+		if refreshed == "" {
+			return "", errors.New("fly auth token returned an empty token")
+		}
+		cached = refreshed
+		fetchedAt = time.Now()
+		return cached, nil
+	}
+	return tokenFunc, initial
+}
+
+func fetchCLIFlyToken(ctx context.Context, runner installer.CommandRunner) string {
 	stdout, _, err := runner.Run(ctx, installer.CommandSpec{
 		Name: "fly",
 		Args: []string{"auth", "token"},

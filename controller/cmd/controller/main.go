@@ -5,9 +5,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hosted-orca/controller/fly"
+	"github.com/hosted-orca/controller/hosthelper"
 	"github.com/hosted-orca/controller/server"
 	"github.com/hosted-orca/controller/store"
 )
@@ -58,18 +61,32 @@ func newControllerHandler(getenv func(string) string) (http.Handler, error) {
 		}
 	}
 
+	volumeSizeGB := 0
+	if rawSize := strings.TrimSpace(getenv("ORCA_VOLUME_SIZE_GB")); rawSize != "" {
+		if parsed, err := strconv.Atoi(rawSize); err == nil && parsed > 0 {
+			volumeSizeGB = parsed
+		}
+	}
+
 	provider := fly.NewProvider(fly.Config{
-		AppName:   getenv("FLY_HOST_APP"),
-		APIToken:  getenv("FLY_API_TOKEN"),
-		BaseURL:   getenv("FLY_API_BASE_URL"),
-		Region:    getenv("FLY_REGION"),
-		HostImage: getenv("ORCA_HOST_IMAGE"),
+		AppName:      getenv("FLY_HOST_APP"),
+		APIToken:     getenv("FLY_API_TOKEN"),
+		BaseURL:      getenv("FLY_API_BASE_URL"),
+		Region:       getenv("FLY_REGION"),
+		HostImage:    getenv("ORCA_HOST_IMAGE"),
+		VolumeSizeGB: volumeSizeGB,
 	})
 
+	var helper server.HelperClient
+	if helperToken := strings.TrimSpace(getenv("ORCA_HOST_HELPER_TOKEN")); helperToken != "" {
+		helper = hosthelper.NewClient(getenv("FLY_HOST_APP"), helperToken, getenv("ORCA_HOST_HELPER_URL"))
+	}
+
 	return server.NewHandler(server.Config{
-		HostID:   getenv("ORCA_HOST_ID"),
-		VolumeID: getenv("ORCA_VOLUME_ID"),
-		Provider: provider,
-		Store:    st,
+		HostID:     getenv("ORCA_HOST_ID"),
+		VolumeID:   getenv("ORCA_VOLUME_ID"),
+		Provider:   provider,
+		HostHelper: helper,
+		Store:      st,
 	}), nil
 }

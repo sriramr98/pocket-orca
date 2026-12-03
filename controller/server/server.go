@@ -7,21 +7,30 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
 
+	"github.com/hosted-orca/controller/hosthelper"
 	"github.com/hosted-orca/controller/hostprovider"
 	"github.com/hosted-orca/controller/store"
 )
 
+// HelperClient queries the private Orca Host helper for Orca Relay status and Orca Pairing.
+type HelperClient interface {
+	RelayStatus(ctx context.Context, hostID string) (hosthelper.RelayStatus, error)
+	CreateMobilePairing(ctx context.Context, hostID string) (hosthelper.MobilePairingOffer, error)
+}
+
 // Config sets the Host Provider, persistent store, Orca Host ID, and bearer authentication for the server.
 type Config struct {
-	HostID    string
-	VolumeID  string
-	Provider  hostprovider.HostProvider
-	Store     *store.Store
-	AuthToken string
+	HostID     string
+	VolumeID   string
+	Provider   hostprovider.HostProvider
+	HostHelper HelperClient
+	Store      *store.Store
+	AuthToken  string
 }
 
 type pendingReplacementResponse struct {
@@ -100,6 +109,7 @@ func NewHandler(cfg Config) http.Handler {
 		host := resolveHost(cfg)
 		status, err := cfg.Provider.Status(r.Context(), host.HostID)
 		if err != nil {
+			log.Printf("GET /status error: %v", err)
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to query orca host status"})
 			return
 		}
@@ -139,6 +149,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.HandleFunc("/snapshots", withBearerAuth(validate, handleSnapshots(cfg)))
 	mux.HandleFunc("/replace", withBearerAuth(validate, handleReplace(cfg, &replaceMu)))
 	mux.HandleFunc("/replace/old", withBearerAuth(validate, handleDeleteReplacedOld(cfg, &replaceMu)))
+	mux.HandleFunc("/host/relay", withBearerAuth(validate, handleHostRelay(cfg)))
+	mux.HandleFunc("/host/pair", withBearerAuth(validate, handleHostPair(cfg)))
 
 	return mux
 }
@@ -180,6 +192,7 @@ func handleSnapshots(cfg Config) http.HandlerFunc {
 		if r.Method == http.MethodGet {
 			snapshots, err := cfg.Provider.ListSnapshots(r.Context(), volumeID)
 			if err != nil {
+				log.Printf("GET /snapshots error: %v", err)
 				writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to list snapshots"})
 				return
 			}
@@ -195,6 +208,7 @@ func handleSnapshots(cfg Config) http.HandlerFunc {
 
 		snap, err := cfg.Provider.CreateSnapshot(r.Context(), volumeID)
 		if err != nil {
+			log.Printf("POST /snapshots error: %v", err)
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to create snapshot"})
 			return
 		}
@@ -245,6 +259,7 @@ func handleReplace(cfg Config, mu *sync.Mutex) http.HandlerFunc {
 
 		result, err := cfg.Provider.ReplaceHost(r.Context(), current, snapshotID)
 		if err != nil {
+			log.Printf("POST /replace error: %v", err)
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to replace orca host"})
 			return
 		}
@@ -299,6 +314,7 @@ func handleDeleteReplacedOld(cfg Config, mu *sync.Mutex) http.HandlerFunc {
 			HostID:   oldHostID,
 			VolumeID: oldVolumeID,
 		}); err != nil {
+			log.Printf("DELETE /replace/old error: %v", err)
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to delete replaced orca host"})
 			return
 		}
@@ -312,6 +328,56 @@ func handleDeleteReplacedOld(cfg Config, mu *sync.Mutex) http.HandlerFunc {
 			DeletedHostID:   oldHostID,
 			DeletedVolumeID: oldVolumeID,
 		})
+	}
+}
+
+func handleHostRelay(cfg Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, errorResponse{Error: "method not allowed"})
+			return
+		}
+		if cfg.HostHelper == nil {
+			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "orca host helper is not configured"})
+			return
+		}
+		hostID := resolveHost(cfg).HostID
+		if hostID == "" {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "orca host ID is required"})
+			return
+		}
+		status, err := cfg.HostHelper.RelayStatus(r.Context(), hostID)
+		if err != nil {
+			log.Printf("GET /host/relay error: %v", err)
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "orca host helper is unreachable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	}
+}
+
+func handleHostPair(cfg Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, errorResponse{Error: "method not allowed"})
+			return
+		}
+		if cfg.HostHelper == nil {
+			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "orca host helper is not configured"})
+			return
+		}
+		hostID := resolveHost(cfg).HostID
+		if hostID == "" {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "orca host ID is required"})
+			return
+		}
+		offer, err := cfg.HostHelper.CreateMobilePairing(r.Context(), hostID)
+		if err != nil {
+			log.Printf("POST /host/pair error: %v", err)
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to create orca pairing offer"})
+			return
+		}
+		writeJSON(w, http.StatusOK, offer)
 	}
 }
 
@@ -333,6 +399,7 @@ func handleHostAction(
 
 		hostID := resolveHost(cfg).HostID
 		if err := action(r.Context(), hostID); err != nil {
+			log.Printf("POST %s error: %v", r.URL.Path, err)
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: errMessage})
 			return
 		}

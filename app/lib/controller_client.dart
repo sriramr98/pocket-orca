@@ -64,6 +64,20 @@ class HostReplacementResult {
   final PendingReplacement? pendingReplacement;
 }
 
+/// Represents the Orca Relay sign-in status on the Orca Host.
+class RelayStatus {
+  const RelayStatus({required this.signedIn});
+
+  final bool signedIn;
+}
+
+/// Represents a short-lived Orca Pairing URL for Orca Mobile.
+class MobilePairingOffer {
+  const MobilePairingOffer({required this.pairingUrl});
+
+  final String pairingUrl;
+}
+
 /// Reports a failed request to the Lifecycle Controller.
 class ControllerException implements Exception {
   const ControllerException(this.message, {this.statusCode});
@@ -162,6 +176,8 @@ abstract class ControllerClient {
   Future<VolumeSnapshot> createSnapshot();
   Future<HostReplacementResult> replaceHost(String snapshotId);
   Future<void> confirmDeleteReplaced();
+  Future<RelayStatus> fetchRelayStatus();
+  Future<MobilePairingOffer> createMobilePairing();
 }
 
 /// Calls POST /pair on the Lifecycle Controller using dart:io HttpClient.
@@ -294,6 +310,34 @@ class HttpControllerClient implements ControllerClient {
       uri: uri,
       authToken: authToken,
     );
+  }
+
+  @override
+  Future<RelayStatus> fetchRelayStatus() async {
+    final uri = _buildEndpointUri(baseUrl, 'host/relay');
+    final decoded = await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'GET',
+      uri: uri,
+      authToken: authToken,
+    );
+    return RelayStatus(signedIn: decoded['signed_in'] == true);
+  }
+
+  @override
+  Future<MobilePairingOffer> createMobilePairing() async {
+    final uri = _buildEndpointUri(baseUrl, 'host/pair');
+    final decoded = await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'POST',
+      uri: uri,
+      authToken: authToken,
+    );
+    final url = decoded['pairing_url'];
+    if (url is! String || url.isEmpty) {
+      throw const ControllerException('Invalid Orca Pairing response.');
+    }
+    return MobilePairingOffer(pairingUrl: url);
   }
 
   Future<HostStatus> _requestHostStatus(String method, String segment) async {

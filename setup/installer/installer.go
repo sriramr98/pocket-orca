@@ -26,6 +26,8 @@ const (
 	hostVolumeName         = "orca_data"
 	hostVolumeSizeGB       = 40
 	defaultOrgSlug         = "personal"
+	deployTokenExpiry      = "175200h0m0s"
+	deployTokenName        = "hosted-orca-controller"
 )
 
 var validAppNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
@@ -35,7 +37,6 @@ type FlyClient interface {
 	ResolveRegion(ctx context.Context, preferred string) (flyapi.RegionResolution, error)
 	EnsureApp(ctx context.Context, req flyapi.EnsureAppRequest) (flyapi.App, error)
 	EnsureVolume(ctx context.Context, appName string, req flyapi.CreateVolumeRequest) (flyapi.Volume, error)
-	CreateAppDeployToken(ctx context.Context, appName, expiry string) (string, error)
 	ListMachines(ctx context.Context, appName string) ([]flyapi.Machine, error)
 	StartMachine(ctx context.Context, appName, machineID string) error
 	RestartMachine(ctx context.Context, appName, machineID string) error
@@ -95,6 +96,7 @@ type Options struct {
 	HostApp           string
 	OrgSlug           string
 	Region            string
+	HostVolumeSizeGB  int
 	RepoRoot          string
 	GitHubPAT         string
 	SkipHostBootstrap bool
@@ -165,6 +167,13 @@ func BuildPlan(opts Options) (SetupPlan, error) {
 	if repoRoot == "" {
 		repoRoot = "."
 	}
+	hostVolSizeGB := hostVolumeSizeGB
+	if opts.HostVolumeSizeGB < 0 {
+		return SetupPlan{}, fmt.Errorf("invalid Orca Host Fly Volume size %d GB: must be positive", opts.HostVolumeSizeGB)
+	}
+	if opts.HostVolumeSizeGB > 0 {
+		hostVolSizeGB = opts.HostVolumeSizeGB
+	}
 
 	return SetupPlan{
 		ControllerApp:          ctrlApp,
@@ -177,7 +186,7 @@ func BuildPlan(opts Options) (SetupPlan, error) {
 		ControllerVolumeName:   controllerVolumeName,
 		ControllerVolumeSizeGB: controllerVolumeSizeGB,
 		HostVolumeName:         hostVolumeName,
-		HostVolumeSizeGB:       hostVolumeSizeGB,
+		HostVolumeSizeGB:       hostVolSizeGB,
 	}, nil
 }
 
@@ -216,6 +225,7 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 	ctrlApp, err := deps.Fly.EnsureApp(ctx, flyapi.EnsureAppRequest{
 		Name:    plan.ControllerApp,
 		OrgSlug: plan.OrgSlug,
+		Network: plan.HostNetwork,
 	})
 	if err != nil {
 		return SetupResult{}, err
@@ -271,13 +281,20 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 		}
 	}
 
-	hostDeployToken, err := deps.Fly.CreateAppDeployToken(ctx, plan.HostApp, "")
+	hostDeployToken, err := createHostDeployToken(ctx, deps.Runner, plan.HostApp)
 	if err != nil {
 		return SetupResult{}, err
 	}
 
 	pairingSecret, pairingSecretHash, err := pairing.NewSecret()
 	if err != nil {
+		return SetupResult{}, err
+	}
+	helperToken, _, err := pairing.NewSecret()
+	if err != nil {
+		return SetupResult{}, err
+	}
+	if err := setHostHelperSecret(ctx, deps.Runner, plan.HostApp, helperToken); err != nil {
 		return SetupResult{}, err
 	}
 
@@ -288,7 +305,9 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 		FlyAPIToken:       hostDeployToken,
 		HostID:            hostMachine.ID,
 		VolumeID:          hostVol.ID,
+		VolumeSizeGB:      plan.HostVolumeSizeGB,
 		PairingSecretHash: pairingSecretHash,
+		HelperToken:       helperToken,
 		HostImage:         hostMachine.Image,
 	}); err != nil {
 		return SetupResult{}, err
@@ -339,8 +358,42 @@ type controllerSecrets struct {
 	FlyAPIToken       string
 	HostID            string
 	VolumeID          string
+	VolumeSizeGB      int
 	PairingSecretHash string
+	HelperToken       string
 	HostImage         string
+}
+
+func setHostHelperSecret(ctx context.Context, runner CommandRunner, hostApp, helperToken string) error {
+	_, stderr, err := runner.Run(ctx, CommandSpec{
+		Name:  "fly",
+		Args:  []string{"secrets", "import", "--stage", "-a", hostApp},
+		Stdin: strings.NewReader("ORCA_HOST_HELPER_TOKEN=" + helperToken + "\n"),
+	})
+	if err != nil {
+		return fmt.Errorf("set Orca Host helper secret: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+func createHostDeployToken(ctx context.Context, runner CommandRunner, hostApp string) (string, error) {
+	stdout, stderr, err := runner.Run(ctx, CommandSpec{
+		Name: "fly",
+		Args: []string{
+			"tokens", "create", "deploy",
+			"-a", hostApp,
+			"--expiry", deployTokenExpiry,
+			"--name", deployTokenName,
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("create app deploy token for %q: %w (%s)", hostApp, err, strings.TrimSpace(stderr))
+	}
+	token := strings.TrimSpace(stdout)
+	if token == "" {
+		return "", fmt.Errorf("create app deploy token for %q: empty token", hostApp)
+	}
+	return token, nil
 }
 
 func importControllerSecrets(ctx context.Context, runner CommandRunner, s controllerSecrets) error {
@@ -351,6 +404,12 @@ func importControllerSecrets(ctx context.Context, runner CommandRunner, s contro
 		"ORCA_HOST_ID=" + s.HostID,
 		"ORCA_VOLUME_ID=" + s.VolumeID,
 		"CONTROLLER_PAIRING_SECRET_HASH=" + s.PairingSecretHash,
+	}
+	if s.VolumeSizeGB > 0 {
+		lines = append(lines, fmt.Sprintf("ORCA_VOLUME_SIZE_GB=%d", s.VolumeSizeGB))
+	}
+	if s.HelperToken != "" {
+		lines = append(lines, "ORCA_HOST_HELPER_TOKEN="+s.HelperToken)
 	}
 	if s.HostImage != "" {
 		lines = append(lines, "ORCA_HOST_IMAGE="+s.HostImage)
@@ -396,7 +455,7 @@ func deployFlyApp(ctx context.Context, runner CommandRunner, appName, region, di
 			"deploy",
 			"--config", configPath,
 			"--app", appName,
-			"--region", region,
+			"--primary-region", region,
 			"--ha=false",
 			"--yes",
 		},

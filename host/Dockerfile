@@ -1,4 +1,11 @@
 # Headless Orca Host container with persistent Host State on /data.
+FROM golang:1.27-bookworm AS helper-builder
+
+WORKDIR /src/helper
+COPY helper/go.mod ./
+COPY helper/*.go ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/orca-host-helper .
+
 FROM --platform=linux/amd64 debian:bookworm-slim
 
 ARG ORCA_VERSION=1.4.287
@@ -47,10 +54,11 @@ RUN mkdir -p /data /etc/profile.d \
     && printf 'export HOME=/data/home\nexport XDG_CONFIG_HOME=/data/home/.config\nexport TMPDIR=/tmp\nexport PATH="/opt/orca/bin:${PATH}"\n[ -f /data/home/.config/orca-host/env ] && . /data/home/.config/orca-host/env\n' > /etc/profile.d/orca-host.sh \
     && chmod 0644 /etc/profile.d/orca-host.sh
 
+COPY --from=helper-builder /out/orca-host-helper /usr/local/bin/orca-host-helper
 COPY entrypoint.sh /usr/local/bin/orca-host-entrypoint
-RUN chmod 0755 /usr/local/bin/orca-host-entrypoint
+RUN chmod 0755 /usr/local/bin/orca-host-helper /usr/local/bin/orca-host-entrypoint
 
 WORKDIR /data
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["/usr/local/bin/orca-host-entrypoint"]

@@ -57,8 +57,6 @@ func TestRunCLIResolvesFlyTokenViaCLIAndProvisionsInstallation(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"id":"vol_h","name":"orca_data","region":"sin","size_gb":40,"state":"created"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-cli/machines":
 			_, _ = w.Write([]byte(`[{"id":"mach_h","region":"sin","state":"started","config":{"image":"img:1","mounts":[{"volume":"vol_h","path":"/data"}]}}]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/host-cli/deploy_token":
-			_, _ = w.Write([]byte(`{"token":"FlyV1 fm2_host"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -70,6 +68,9 @@ func TestRunCLIResolvesFlyTokenViaCLIAndProvisionsInstallation(t *testing.T) {
 			joined := strings.Join(spec.Args, " ")
 			if spec.Name == "fly" && joined == "auth token" {
 				return "fly-cli-token\n", "", nil
+			}
+			if spec.Name == "fly" && strings.HasPrefix(joined, "tokens create deploy ") {
+				return "FlyV1 fm2_host\n", "", nil
 			}
 			if strings.Contains(joined, "orca-ide auth status --json") {
 				return `{"signedIn":true}`, "", nil
@@ -175,5 +176,27 @@ func TestRunCLIPromptsForMissingAppNamesAndDetectsRepoRoot(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "unsupported Fly region") {
 		t.Fatalf("expected unsupported Fly region error for -region iad, got %v", err)
+	}
+
+	out.Reset()
+	errOut.Reset()
+	err = runCLI(
+		context.Background(),
+		[]string{
+			"-controller-app", "ctrl-cli",
+			"-host-app", "host-cli",
+			"-host-volume-gb", "0",
+			"-fly-token", "tok",
+			"-skip-host-bootstrap",
+		},
+		func(string) string { return "" },
+		strings.NewReader(""),
+		&out,
+		&errOut,
+		&cliFakeRunner{},
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "greater than 0 GB") {
+		t.Fatalf("expected invalid volume size error for -host-volume-gb 0, got %v", err)
 	}
 }

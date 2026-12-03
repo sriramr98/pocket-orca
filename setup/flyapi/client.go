@@ -24,6 +24,7 @@ const (
 // Config configures the Fly.io Machines API setup client.
 type Config struct {
 	APIToken   string
+	TokenFunc  func(context.Context) (string, error)
 	BaseURL    string
 	HTTPClient *http.Client
 }
@@ -31,6 +32,7 @@ type Config struct {
 // Client manages Fly Apps, Fly Volumes, deploy tokens, and Fly Machines for setup.
 type Client struct {
 	apiToken   string
+	tokenFunc  func(context.Context) (string, error)
 	baseURL    string
 	httpClient *http.Client
 }
@@ -47,6 +49,7 @@ func NewClient(cfg Config) *Client {
 	}
 	return &Client{
 		apiToken:   strings.TrimSpace(cfg.APIToken),
+		tokenFunc:  cfg.TokenFunc,
 		baseURL:    baseURL,
 		httpClient: httpClient,
 	}
@@ -414,8 +417,18 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqPayload
 	if err != nil {
 		return err
 	}
-	if c.apiToken != "" {
-		req.Header.Set("Authorization", formatAuthHeader(c.apiToken))
+	token := c.apiToken
+	if c.tokenFunc != nil {
+		resolved, err := c.tokenFunc(ctx)
+		if err != nil {
+			return fmt.Errorf("resolve Fly API token: %w", err)
+		}
+		if trimmed := strings.TrimSpace(resolved); trimmed != "" {
+			token = trimmed
+		}
+	}
+	if token != "" {
+		req.Header.Set("Authorization", formatAuthHeader(token))
 	}
 	req.Header.Set("Accept", "application/json")
 	if reqPayload != nil {

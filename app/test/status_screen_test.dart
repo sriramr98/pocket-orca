@@ -75,6 +75,14 @@ class FakeControllerClient implements ControllerClient {
   }
 
   @override
+  Future<RelayStatus> fetchRelayStatus() async =>
+      const RelayStatus(signedIn: true);
+
+  @override
+  Future<MobilePairingOffer> createMobilePairing() async =>
+      const MobilePairingOffer(pairingUrl: 'orca://pair?code=mobile-test');
+
+  @override
   Future<HostReplacementResult> replaceHost(String snapshotId) async {
     replaceHostCount++;
     lastReplacedSnapshotId = snapshotId;

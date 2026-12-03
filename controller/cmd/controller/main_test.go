@@ -173,3 +173,80 @@ func TestNewControllerHandlerHonorsFlyRegion(t *testing.T) {
 		t.Fatalf("expected machine region bom from FLY_REGION, got %q", createMachineRegion)
 	}
 }
+
+func TestNewControllerHandlerHonorsVolumeSizeGB(t *testing.T) {
+	t.Parallel()
+
+	var createVolumeSizeGB int
+
+	flyAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-sin/volumes/vol-old/snapshots":
+			_, _ = w.Write([]byte(`[{"id":"vs_1","status":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-sin/machines/mach-old":
+			_, _ = w.Write([]byte(`{"id":"mach-old","region":"sin","config":{"image":"img:1"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-sin/volumes/vol-old":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/orca-host-sin/volumes":
+			var body struct {
+				SizeGB int `json:"size_gb"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode create volume: %v", err)
+			}
+			createVolumeSizeGB = body.SizeGB
+			_, _ = w.Write([]byte(`{"id":"vol-new","state":"created","region":"sin","size_gb":5}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/orca-host-sin/machines":
+			_, _ = w.Write([]byte(`{"id":"mach-new","state":"started","region":"sin"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer flyAPI.Close()
+
+	env := map[string]string{
+		"CONTROLLER_DATA_DIR":       t.TempDir(),
+		"ORCA_HOST_ID":              "mach-old",
+		"ORCA_VOLUME_ID":            "vol-old",
+		"ORCA_VOLUME_SIZE_GB":       "5",
+		"CONTROLLER_PAIRING_SECRET": "boot-secret",
+		"FLY_HOST_APP":              "orca-host-sin",
+		"FLY_REGION":                "sin",
+		"FLY_API_TOKEN":             "fly-token",
+		"FLY_API_BASE_URL":          flyAPI.URL,
+	}
+	handler, err := newControllerHandler(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatalf("build controller handler: %v", err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	pairResp, err := srv.Client().Post(srv.URL+"/pair", "application/json", bytes.NewBufferString(`{"code":"boot-secret"}`))
+	if err != nil {
+		t.Fatalf("post /pair: %v", err)
+	}
+	defer pairResp.Body.Close()
+	var pairBody struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(pairResp.Body).Decode(&pairBody); err != nil {
+		t.Fatalf("decode pair response: %v", err)
+	}
+
+	replaceReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/replace", bytes.NewBufferString(`{"snapshot_id":"vs_1"}`))
+	replaceReq.Header.Set("Authorization", "Bearer "+pairBody.Token)
+	replaceReq.Header.Set("Content-Type", "application/json")
+	replaceResp, err := srv.Client().Do(replaceReq)
+	if err != nil {
+		t.Fatalf("post /replace: %v", err)
+	}
+	_ = replaceResp.Body.Close()
+	if replaceResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on /replace, got %d", replaceResp.StatusCode)
+	}
+	if createVolumeSizeGB != 5 {
+		t.Fatalf("expected fallback volume size 5 GB from ORCA_VOLUME_SIZE_GB, got %d", createVolumeSizeGB)
+	}
+}

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lifecycle_app/controller_client.dart';
 import 'package:lifecycle_app/host_replacement_section.dart';
 
@@ -85,7 +86,8 @@ enum _HostAction {
   stopping('Stopping Orca Host...'),
   creatingSnapshot('Creating snapshot...'),
   replacing('Replacing Orca Host from snapshot...'),
-  deletingReplaced('Deleting old Orca Host resources...');
+  deletingReplaced('Deleting old Orca Host resources...'),
+  pairingMobile('Creating Orca Pairing link...');
 
   const _HostAction(this.progressText);
 
@@ -109,6 +111,10 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
   String? _snapshotError;
   String? _actionNotice;
   bool _wakeReadyNotice = false;
+  bool _loadingRelay = false;
+  bool? _relaySignedIn;
+  String? _relayError;
+  String? _orcaPairingUrl;
 
   bool get _busy => _activeAction != _HostAction.idle;
 
@@ -164,10 +170,70 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
       setState(() {
         _status = status;
         _activeAction = _HostAction.idle;
+        if (status.state != OrcaHostState.started) {
+          _relaySignedIn = null;
+          _relayError = null;
+          _orcaPairingUrl = null;
+        }
       });
       await _loadSnapshots();
+      if (status.state == OrcaHostState.started) {
+        await _loadRelayStatus();
+      }
     } catch (e) {
       _handleError(e, target: _ErrorTarget.status);
+    }
+  }
+
+  Future<void> _loadRelayStatus() async {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _loadingRelay = true;
+      _relayError = null;
+    });
+    try {
+      final relay = await widget.client.fetchRelayStatus();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _relaySignedIn = relay.signedIn;
+        _loadingRelay = false;
+      });
+    } catch (e) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _loadingRelay = false;
+        _relayError = e.toString();
+      });
+    }
+  }
+
+  Future<void> _createMobilePairing() async {
+    if (_busy) {
+      return;
+    }
+    setState(() {
+      _activeAction = _HostAction.pairingMobile;
+      _actionError = null;
+      _actionNotice = null;
+    });
+
+    try {
+      final offer = await widget.client.createMobilePairing();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _activeAction = _HostAction.idle;
+        _orcaPairingUrl = offer.pairingUrl;
+      });
+    } catch (e) {
+      _handleError(e, target: _ErrorTarget.action);
     }
   }
 
@@ -606,6 +672,10 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
                   icon: const Icon(Icons.refresh),
                   label: const Text('Refresh'),
                 ),
+                if (_status?.state == OrcaHostState.started) ...[
+                  const SizedBox(height: 16),
+                  _buildOrcaMobileCard(context),
+                ],
                 if (_status != null) ...[
                   const SizedBox(height: 16),
                   HostReplacementSection(
@@ -629,6 +699,70 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOrcaMobileCard(BuildContext context) {
+    final relayText = _loadingRelay
+        ? 'Checking...'
+        : _relayError != null
+            ? 'Unavailable'
+            : _relaySignedIn == true
+                ? 'Signed in'
+                : 'Not signed in';
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Orca Mobile',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Text('Orca Relay: $relayText'),
+            if (_relayError != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _relayError!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _busy ? null : _createMobilePairing,
+              icon: const Icon(Icons.phonelink_setup),
+              label: const Text('Pair Orca Mobile'),
+            ),
+            if (_orcaPairingUrl != null) ...[
+              const SizedBox(height: 12),
+              SelectableText(_orcaPairingUrl!),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: _orcaPairingUrl!),
+                  );
+                  if (!context.mounted) {
+                    return;
+                  }
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Copied Orca Pairing link.'),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.copy),
+                label: const Text('Copy Link'),
+              ),
+            ],
+          ],
         ),
       ),
     );

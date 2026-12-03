@@ -94,6 +94,27 @@ func TestBuildPlanValidationAndDefaults(t *testing.T) {
 	if plan.ControllerVolumeSizeGB != 1 || plan.HostVolumeSizeGB != 40 {
 		t.Fatalf("unexpected volume sizes: %+v", plan)
 	}
+
+	customPlan, err := installer.BuildPlan(installer.Options{
+		ControllerApp:    "orca-ctrl-demo",
+		HostApp:          "orca-host-demo",
+		HostVolumeSizeGB: 5,
+		RepoRoot:         "/tmp/repo",
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan custom volume size error: %v", err)
+	}
+	if customPlan.HostVolumeSizeGB != 5 {
+		t.Fatalf("expected custom host volume size 5, got %d", customPlan.HostVolumeSizeGB)
+	}
+
+	if _, err := installer.BuildPlan(installer.Options{
+		ControllerApp:    "orca-ctrl-demo",
+		HostApp:          "orca-host-demo",
+		HostVolumeSizeGB: -1,
+	}); err == nil {
+		t.Fatalf("expected error for negative HostVolumeSizeGB")
+	}
 }
 
 func TestRunFullProvisioningFlowAgainstFakeFlyAndRunner(t *testing.T) {
@@ -168,11 +189,6 @@ func TestRunFullProvisioningFlowAgainstFakeFlyAndRunner(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"vol_host_40","name":"orca_data","region":"sin","size_gb":40,"state":"created"}`))
 
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/deploy_token"):
-			app := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/apps/"), "/deploy_token")
-			deployTokenTargets = append(deployTokenTargets, app)
-			_, _ = w.Write([]byte(`{"token":"FlyV1 fm2_host_scoped_token"}`))
-
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/orca-host-demo/machines/mach_orca_1/start":
 			machineStarted = true
 			w.WriteHeader(http.StatusOK)
@@ -191,6 +207,19 @@ func TestRunFullProvisioningFlowAgainstFakeFlyAndRunner(t *testing.T) {
 	runner := &fakeRunner{
 		handler: func(spec installer.CommandSpec, _ string) (string, string, error) {
 			joined := strings.Join(spec.Args, " ")
+			if strings.HasPrefix(joined, "tokens create deploy ") {
+				for i := 0; i+1 < len(spec.Args); i++ {
+					if spec.Args[i] == "-a" {
+						deployTokenTargets = append(deployTokenTargets, spec.Args[i+1])
+					}
+				}
+				return "FlyV1 fm2_host_scoped_token\n", "", nil
+			}
+			if strings.Contains(joined, "deploy ") {
+				if !strings.Contains(joined, "--primary-region sin") {
+					t.Fatalf("expected fly deploy to use --primary-region sin, got %q", joined)
+				}
+			}
 			if strings.Contains(joined, "deploy ") && strings.Contains(joined, "orca-host-demo") {
 				hostDeployed = true
 			}
@@ -339,8 +368,6 @@ func TestRunReSetupReusesExistingResourcesAndSkipsAuthLoginWhenSignedIn(t *testi
 			_, _ = w.Write([]byte(`[{"id":"vol_h","name":"orca_data","region":"sin","size_gb":40,"state":"created"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-existing/machines":
 			_, _ = w.Write([]byte(`[{"id":"mach_h","region":"sin","state":"started","config":{"image":"img:2","mounts":[{"volume":"vol_h","path":"/data"}]}}]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/host-existing/deploy_token":
-			_, _ = w.Write([]byte(`{"token":"FlyV1 fm2_rotated"}`))
 		default:
 			t.Fatalf("unexpected Fly API request: %s %s", r.Method, r.URL.Path)
 		}
@@ -350,6 +377,9 @@ func TestRunReSetupReusesExistingResourcesAndSkipsAuthLoginWhenSignedIn(t *testi
 	runner := &fakeRunner{
 		handler: func(spec installer.CommandSpec, _ string) (string, string, error) {
 			joined := strings.Join(spec.Args, " ")
+			if strings.HasPrefix(joined, "tokens create deploy ") {
+				return "FlyV1 fm2_rotated\n", "", nil
+			}
 			if strings.Contains(joined, "orca-ide auth status --json") {
 				return `{"signedIn":true}`, "", nil
 			}

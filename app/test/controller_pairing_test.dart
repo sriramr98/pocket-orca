@@ -94,6 +94,14 @@ class FakeStatusClient implements ControllerClient {
       await onConfirmDeleteReplaced!();
     }
   }
+
+  @override
+  Future<RelayStatus> fetchRelayStatus() async =>
+      const RelayStatus(signedIn: true);
+
+  @override
+  Future<MobilePairingOffer> createMobilePairing() async =>
+      const MobilePairingOffer(pairingUrl: 'orca://pair?code=mobile-test');
 }
 
 void main() {
