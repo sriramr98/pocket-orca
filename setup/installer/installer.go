@@ -276,9 +276,7 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 		return SetupResult{}, err
 	}
 
-	toolchainFP := manifestToolchainFingerprint(opts.Manifest)
-
-	hostMachine, rebuilt, err := provisionHostImage(ctx, deps, out, plan, hostVol.ID, toolchainFP, opts.Manifest)
+	hostMachine, rebuilt, toolchainFP, err := provisionHostImage(ctx, deps, out, plan, hostVol.ID, opts.Manifest)
 	if err != nil {
 		return SetupResult{}, err
 	}
@@ -516,51 +514,47 @@ func pickMachine(machines []flyapi.Machine, volumeID string) flyapi.Machine {
 	return machines[0]
 }
 
-// manifestToolchainFingerprint returns the fingerprint of the manifest's
-// Toolchain, or "" when there is no manifest or no toolchain to bake.
-func manifestToolchainFingerprint(m *manifest.Manifest) string {
-	if m == nil {
-		return ""
-	}
-	return m.ToolchainFingerprint()
-}
-
 // provisionHostImage decides whether to build the Orca Host image and, when it
-// must, deploys it. It returns the resolved host machine and whether the image
-// was (re)built this run. On a first run (no machine) it always builds. On a
-// re-run it rebuilds only when the manifest declares a Toolchain whose
-// fingerprint differs from the one persisted in Host State; a Configuration-only
-// change therefore never triggers a rebuild.
-func provisionHostImage(ctx context.Context, deps Dependencies, out io.Writer, plan SetupPlan, volumeID, toolchainFP string, m *manifest.Manifest) (flyapi.Machine, bool, error) {
+// must, deploys it. It returns the resolved host machine, whether the image was
+// (re)built this run, and the manifest Toolchain fingerprint. On a first run
+// (no machine) it always builds. On a re-run it rebuilds only when the manifest
+// declares a Toolchain whose fingerprint differs from the one persisted in Host
+// State; a Configuration-only change therefore never triggers a rebuild.
+func provisionHostImage(ctx context.Context, deps Dependencies, out io.Writer, plan SetupPlan, volumeID string, m *manifest.Manifest) (flyapi.Machine, bool, string, error) {
+	toolchainFP := ""
+	if m != nil {
+		toolchainFP = m.ToolchainFingerprint()
+	}
+
 	machines, err := deps.Fly.ListMachines(ctx, plan.HostApp)
 	if err != nil {
-		return flyapi.Machine{}, false, err
+		return flyapi.Machine{}, false, "", err
 	}
 
 	if len(machines) == 0 {
 		fmt.Fprintf(out, "Deploy Orca Host app %s in %s...\n", plan.HostApp, plan.Region)
 		if err := deployHostImage(ctx, deps.Runner, plan.HostApp, plan.Region, plan.HostDir, m); err != nil {
-			return flyapi.Machine{}, false, fmt.Errorf("deploy Orca Host: %w", err)
+			return flyapi.Machine{}, false, "", fmt.Errorf("deploy Orca Host: %w", err)
 		}
 		machine, err := resolveHostMachine(ctx, deps.Fly, plan.HostApp, volumeID)
 		if err != nil {
-			return flyapi.Machine{}, false, err
+			return flyapi.Machine{}, false, "", err
 		}
 		fmt.Fprintln(out, "Built Orca Host image.")
-		return machine, true, nil
+		return machine, true, toolchainFP, nil
 	}
 
 	machine := pickMachine(machines, volumeID)
 
 	if toolchainFP == "" {
 		fmt.Fprintln(out, "Orca Host image is unchanged; skipped rebuild.")
-		return machine, false, nil
+		return machine, false, toolchainFP, nil
 	}
 
 	// Bring the machine up so the persisted fingerprint can be read over SSH.
 	if !strings.EqualFold(machine.State, "started") {
 		if err := deps.Fly.StartMachine(ctx, plan.HostApp, machine.ID); err != nil {
-			return flyapi.Machine{}, false, err
+			return flyapi.Machine{}, false, "", err
 		}
 		machine.State = "started"
 	}
@@ -568,30 +562,33 @@ func provisionHostImage(ctx context.Context, deps Dependencies, out io.Writer, p
 	persisted := readPersistedToolchainFingerprint(ctx, deps, plan.HostApp)
 	if persisted == toolchainFP {
 		fmt.Fprintln(out, "Orca Host image is unchanged; skipped rebuild.")
-		return machine, false, nil
+		return machine, false, toolchainFP, nil
 	}
 
 	fmt.Fprintf(out, "Deploy Orca Host app %s in %s...\n", plan.HostApp, plan.Region)
 	if err := deployHostImage(ctx, deps.Runner, plan.HostApp, plan.Region, plan.HostDir, m); err != nil {
-		return flyapi.Machine{}, false, fmt.Errorf("deploy Orca Host: %w", err)
+		return flyapi.Machine{}, false, "", fmt.Errorf("deploy Orca Host: %w", err)
 	}
 	machine, err = resolveHostMachine(ctx, deps.Fly, plan.HostApp, volumeID)
 	if err != nil {
-		return flyapi.Machine{}, false, err
+		return flyapi.Machine{}, false, "", err
 	}
 	fmt.Fprintln(out, "Rebuilt Orca Host image (toolchain changed).")
-	return machine, true, nil
+	return machine, true, toolchainFP, nil
 }
 
 // deployHostImage deploys the Orca Host image, baking the manifest's Toolchain
 // into a generated Dockerfile when one is declared. The base Dockerfile is
 // otherwise used unchanged.
 func deployHostImage(ctx context.Context, runner CommandRunner, appName, region, dir string, m *manifest.Manifest) error {
-	if m == nil || len(m.ToolchainPlan().Steps) == 0 {
+	var plan manifest.ToolchainPlan
+	if m != nil {
+		plan = m.ToolchainPlan()
+	}
+	if len(plan.Steps) == 0 {
 		return deployFlyApp(ctx, runner, appName, region, dir, config.RenderHostFlyTOML(region))
 	}
 
-	plan := m.ToolchainPlan()
 	base, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
 	if err != nil {
 		return fmt.Errorf("read Orca Host base Dockerfile: %w", err)

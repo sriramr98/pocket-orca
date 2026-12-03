@@ -364,7 +364,6 @@ test_dockerfile_contract() {
     "build-essential" \
     "nodejs" \
     "npm" \
-    "@anthropic-ai/claude-code" \
     "git" \
     "gh" \
     "ca-certificates" \

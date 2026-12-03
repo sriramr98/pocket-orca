@@ -146,7 +146,7 @@ toolchain:
 	}
 }
 
-func TestToolchainPlanEmitsChecksumVerification(t *testing.T) {
+func TestToolchainPlanPinsVersionsViaMiseLockfile(t *testing.T) {
 	t.Parallel()
 
 	m, err := manifest.Parse([]byte(`version: "1"
@@ -160,10 +160,10 @@ toolchain:
 
 	got := m.ToolchainPlan().RenderScript()
 	if !strings.Contains(got, "mise lock") {
-		t.Fatalf("RenderScript() = %q, want it to record checksums via \"mise lock\"", got)
+		t.Fatalf("RenderScript() = %q, want it to pin resolved versions via \"mise lock\"", got)
 	}
 	if !strings.Contains(got, "mise install --locked") {
-		t.Fatalf("RenderScript() = %q, want it to verify downloads via \"mise install --locked\"", got)
+		t.Fatalf("RenderScript() = %q, want it to re-install from the lockfile via \"mise install --locked\"", got)
 	}
 }
 
