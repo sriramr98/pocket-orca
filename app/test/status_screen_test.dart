@@ -10,14 +10,27 @@ class FakeControllerClient implements ControllerClient {
     this._onFetch, {
     this.onWake,
     this.onStop,
+    this.onListSnapshots,
+    this.onCreateSnapshot,
+    this.onReplaceHost,
+    this.onConfirmDeleteReplaced,
   });
 
   final Future<HostStatus> Function() _onFetch;
   final Future<HostStatus> Function()? onWake;
   final Future<HostStatus> Function()? onStop;
+  final Future<List<VolumeSnapshot>> Function()? onListSnapshots;
+  final Future<VolumeSnapshot> Function()? onCreateSnapshot;
+  final Future<HostReplacementResult> Function(String snapshotId)? onReplaceHost;
+  final Future<void> Function()? onConfirmDeleteReplaced;
   int fetchCount = 0;
   int wakeCount = 0;
   int stopCount = 0;
+  int listSnapshotsCount = 0;
+  int createSnapshotCount = 0;
+  int replaceHostCount = 0;
+  String? lastReplacedSnapshotId;
+  int confirmDeleteCount = 0;
 
   @override
   Future<HostStatus> fetchStatus() {
@@ -42,12 +55,62 @@ class FakeControllerClient implements ControllerClient {
     }
     return const HostStatus(state: OrcaHostState.stopping);
   }
+
+  @override
+  Future<List<VolumeSnapshot>> listSnapshots() async {
+    listSnapshotsCount++;
+    if (onListSnapshots != null) {
+      return onListSnapshots!();
+    }
+    return const <VolumeSnapshot>[];
+  }
+
+  @override
+  Future<VolumeSnapshot> createSnapshot() async {
+    createSnapshotCount++;
+    if (onCreateSnapshot != null) {
+      return onCreateSnapshot!();
+    }
+    return const VolumeSnapshot(id: 'vs_created', status: 'waiting');
+  }
+
+  @override
+  Future<HostReplacementResult> replaceHost(String snapshotId) async {
+    replaceHostCount++;
+    lastReplacedSnapshotId = snapshotId;
+    if (onReplaceHost != null) {
+      return onReplaceHost!(snapshotId);
+    }
+    return const HostReplacementResult(
+      hostId: 'mach-new',
+      volumeId: 'vol-new',
+      pendingReplacement: PendingReplacement(
+        hostId: 'mach-old',
+        volumeId: 'vol-old',
+      ),
+    );
+  }
+
+  @override
+  Future<void> confirmDeleteReplaced() async {
+    confirmDeleteCount++;
+    if (onConfirmDeleteReplaced != null) {
+      await onConfirmDeleteReplaced!();
+    }
+  }
 }
 
 Widget _wrap(ControllerClient client) {
   return MaterialApp(
     home: HostStatusScreen(client: client),
   );
+}
+
+Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -384,6 +447,218 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, 'Stop'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Confirm Stop'));
+    await tester.pumpAndSettle();
+
+    expect(unauthorizedCalls, 1);
+  });
+
+  testWidgets('lists snapshots and triggers on-demand snapshot creation',
+      (tester) async {
+    var snapshots = <VolumeSnapshot>[
+      VolumeSnapshot(
+        id: 'vs_1',
+        status: 'created',
+        sizeBytes: 1048576,
+        createdAt: DateTime.utc(2026, 12, 2, 10, 0),
+      ),
+    ];
+
+    final client = FakeControllerClient(
+      () async => const HostStatus(
+        state: OrcaHostState.stopped,
+        hostId: 'mach-1',
+        volumeId: 'vol-1',
+      ),
+      onListSnapshots: () async => snapshots,
+      onCreateSnapshot: () async {
+        const created = VolumeSnapshot(id: 'vs_new', status: 'waiting');
+        snapshots = <VolumeSnapshot>[created, ...snapshots];
+        return created;
+      },
+    );
+
+    await tester.pumpWidget(_wrap(client));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Snapshots'), findsOneWidget);
+    expect(find.text('vs_1'), findsOneWidget);
+    expect(find.textContaining('created'), findsOneWidget);
+
+    await _tapVisible(
+      tester,
+      find.widgetWithText(OutlinedButton, 'Create Snapshot'),
+    );
+
+    expect(client.createSnapshotCount, 1);
+    expect(client.listSnapshotsCount, 2);
+    expect(find.text('vs_new'), findsOneWidget);
+    expect(find.textContaining('waiting'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Host Replacement requires confirmation, polls status, and keeps old resources until explicit deletion',
+      (tester) async {
+    var pollNumber = 0;
+    var replaced = false;
+    var pendingDeleted = false;
+    var currentTime = DateTime(2026, 12, 3, 5, 0, 0);
+
+    final client = FakeControllerClient(
+      () async {
+        if (!replaced) {
+          return const HostStatus(
+            state: OrcaHostState.missing,
+            hostId: 'mach-old',
+            volumeId: 'vol-old',
+          );
+        }
+        final pending = pendingDeleted
+            ? null
+            : const PendingReplacement(
+                hostId: 'mach-old',
+                volumeId: 'vol-old',
+              );
+        if (pollNumber < 2) {
+          return HostStatus(
+            state: OrcaHostState.starting,
+            hostId: 'mach-new',
+            volumeId: 'vol-new',
+            pendingReplacement: pending,
+          );
+        }
+        return HostStatus(
+          state: OrcaHostState.started,
+          hostId: 'mach-new',
+          volumeId: 'vol-new',
+          pendingReplacement: pending,
+        );
+      },
+      onListSnapshots: () async => const <VolumeSnapshot>[
+        VolumeSnapshot(id: 'vs_ready', status: 'created'),
+        VolumeSnapshot(id: 'vs_wait', status: 'waiting'),
+      ],
+      onReplaceHost: (snapshotId) async {
+        replaced = true;
+        return const HostReplacementResult(
+          hostId: 'mach-new',
+          volumeId: 'vol-new',
+          pendingReplacement: PendingReplacement(
+            hostId: 'mach-old',
+            volumeId: 'vol-old',
+          ),
+        );
+      },
+      onConfirmDeleteReplaced: () async {
+        pendingDeleted = true;
+      },
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HostStatusScreen(
+          client: client,
+          wakePollInterval: const Duration(seconds: 2),
+          wakeTimeout: const Duration(seconds: 60),
+          now: () => currentTime,
+          pollDelay: (duration) async {
+            currentTime = currentTime.add(duration);
+            pollNumber++;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Select the created snapshot.
+    await _tapVisible(tester, find.text('vs_ready'));
+
+    // Tap Replace Orca Host, then cancel.
+    await _tapVisible(
+      tester,
+      find.widgetWithText(FilledButton, 'Replace Orca Host'),
+    );
+    expect(find.text('Replace Orca Host?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(client.replaceHostCount, 0);
+
+    // Confirm replacement.
+    await _tapVisible(
+      tester,
+      find.widgetWithText(FilledButton, 'Replace Orca Host'),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm Replace'));
+    await tester.pumpAndSettle();
+
+    expect(client.replaceHostCount, 1);
+    expect(client.lastReplacedSnapshotId, 'vs_ready');
+    expect(client.confirmDeleteCount, 0);
+    expect(find.text('Started'), findsOneWidget);
+    expect(find.text('Host ID: mach-new'), findsOneWidget);
+
+    // Pending old resources card is displayed until user confirms deletion.
+    expect(find.text('Pending Old Host Deletion'), findsOneWidget);
+    expect(find.textContaining('mach-old'), findsOneWidget);
+    expect(find.textContaining('vol-old'), findsOneWidget);
+
+    // Tap Delete Old Host, then cancel.
+    await _tapVisible(
+      tester,
+      find.widgetWithText(FilledButton, 'Delete Old Host'),
+    );
+    expect(find.text('Delete Old Orca Host?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(client.confirmDeleteCount, 0);
+    expect(find.text('Pending Old Host Deletion'), findsOneWidget);
+
+    // Confirm deletion of old resources.
+    await _tapVisible(
+      tester,
+      find.widgetWithText(FilledButton, 'Delete Old Host'),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm Delete'));
+    await tester.pumpAndSettle();
+
+    expect(client.confirmDeleteCount, 1);
+    expect(find.text('Pending Old Host Deletion'), findsNothing);
+    expect(find.text('Old Orca Host resources deleted.'), findsOneWidget);
+  });
+
+  testWidgets('401 on replacement or delete old host triggers onUnauthorized',
+      (tester) async {
+    var unauthorizedCalls = 0;
+
+    final client = FakeControllerClient(
+      () async => const HostStatus(
+        state: OrcaHostState.started,
+        hostId: 'mach-new',
+        volumeId: 'vol-new',
+        pendingReplacement: PendingReplacement(
+          hostId: 'mach-old',
+          volumeId: 'vol-old',
+        ),
+      ),
+      onConfirmDeleteReplaced: () async {
+        throw const ControllerException('unauthorized', statusCode: 401);
+      },
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HostStatusScreen(
+          client: client,
+          onUnauthorized: () => unauthorizedCalls++,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _tapVisible(
+      tester,
+      find.widgetWithText(FilledButton, 'Delete Old Host'),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm Delete'));
     await tester.pumpAndSettle();
 
     expect(unauthorizedCalls, 1);

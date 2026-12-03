@@ -59,13 +59,15 @@ func newControllerHandler(getenv func(string) string) (http.Handler, error) {
 	}
 
 	provider := fly.NewProvider(fly.Config{
-		AppName:  getenv("FLY_HOST_APP"),
-		APIToken: getenv("FLY_API_TOKEN"),
-		BaseURL:  getenv("FLY_API_BASE_URL"),
+		AppName:   getenv("FLY_HOST_APP"),
+		APIToken:  getenv("FLY_API_TOKEN"),
+		BaseURL:   getenv("FLY_API_BASE_URL"),
+		HostImage: getenv("ORCA_HOST_IMAGE"),
 	})
 
 	return server.NewHandler(server.Config{
 		HostID:   getenv("ORCA_HOST_ID"),
+		VolumeID: getenv("ORCA_VOLUME_ID"),
 		Provider: provider,
 		Store:    st,
 	}), nil

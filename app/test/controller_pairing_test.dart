@@ -47,11 +47,19 @@ class FakeStatusClient implements ControllerClient {
     this._onFetch, {
     this.onWake,
     this.onStop,
+    this.onListSnapshots,
+    this.onCreateSnapshot,
+    this.onReplaceHost,
+    this.onConfirmDeleteReplaced,
   });
 
   final Future<HostStatus> Function() _onFetch;
   final Future<HostStatus> Function()? onWake;
   final Future<HostStatus> Function()? onStop;
+  final Future<List<VolumeSnapshot>> Function()? onListSnapshots;
+  final Future<VolumeSnapshot> Function()? onCreateSnapshot;
+  final Future<HostReplacementResult> Function(String snapshotId)? onReplaceHost;
+  final Future<void> Function()? onConfirmDeleteReplaced;
 
   @override
   Future<HostStatus> fetchStatus() => _onFetch();
@@ -63,6 +71,29 @@ class FakeStatusClient implements ControllerClient {
   @override
   Future<HostStatus> stop() async =>
       onStop != null ? onStop!() : const HostStatus(state: OrcaHostState.stopping);
+
+  @override
+  Future<List<VolumeSnapshot>> listSnapshots() async =>
+      onListSnapshots != null ? onListSnapshots!() : const <VolumeSnapshot>[];
+
+  @override
+  Future<VolumeSnapshot> createSnapshot() async =>
+      onCreateSnapshot != null
+          ? onCreateSnapshot!()
+          : const VolumeSnapshot(id: 'vs_new', status: 'waiting');
+
+  @override
+  Future<HostReplacementResult> replaceHost(String snapshotId) async =>
+      onReplaceHost != null
+          ? onReplaceHost!(snapshotId)
+          : const HostReplacementResult(hostId: 'mach-2', volumeId: 'vol-2');
+
+  @override
+  Future<void> confirmDeleteReplaced() async {
+    if (onConfirmDeleteReplaced != null) {
+      await onConfirmDeleteReplaced!();
+    }
+  }
 }
 
 void main() {
@@ -343,5 +374,42 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('401 Unauthorized on Create Snapshot clears credentials and returns to pairing',
+      (tester) async {
+    final storage = FakePairingStorage(
+      PairingCredentials(
+        controllerUrl: Uri.parse('https://ctrl.fly.dev'),
+        authToken: 'revoked-token',
+      ),
+    );
+
+    await tester.pumpWidget(
+      LifecycleApp(
+        storage: storage,
+        pairingClient: FakePairingClient(
+          (_, _) => throw UnimplementedError(),
+        ),
+        clientBuilder: (_) => FakeStatusClient(
+          () async => const HostStatus(state: OrcaHostState.started),
+          onCreateSnapshot: () async {
+            throw const ControllerException('unauthorized', statusCode: 401);
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final createSnapshotButton =
+        find.widgetWithText(OutlinedButton, 'Create Snapshot');
+    await tester.ensureVisible(createSnapshotButton);
+    await tester.pumpAndSettle();
+    await tester.tap(createSnapshotButton);
+    await tester.pumpAndSettle();
+
+    expect(storage.clearCount, 1);
+    expect(await storage.read(), isNull);
+    expect(find.text('Controller Pairing'), findsOneWidget);
   });
 }

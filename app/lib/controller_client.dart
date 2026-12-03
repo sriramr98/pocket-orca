@@ -10,15 +10,58 @@ enum OrcaHostState {
   missing,
 }
 
+/// Identifies replaced Orca Host resources waiting for deletion confirmation.
+class PendingReplacement {
+  const PendingReplacement({
+    this.hostId,
+    this.volumeId,
+  });
+
+  final String? hostId;
+  final String? volumeId;
+}
+
 /// Represents the Orca Host status returned by the Lifecycle Controller.
 class HostStatus {
   const HostStatus({
     required this.state,
     this.hostId,
+    this.volumeId,
+    this.pendingReplacement,
   });
 
   final OrcaHostState state;
   final String? hostId;
+  final String? volumeId;
+  final PendingReplacement? pendingReplacement;
+}
+
+/// Represents a Fly Volume snapshot returned by the Lifecycle Controller.
+class VolumeSnapshot {
+  const VolumeSnapshot({
+    required this.id,
+    required this.status,
+    this.sizeBytes,
+    this.createdAt,
+  });
+
+  final String id;
+  final String status;
+  final int? sizeBytes;
+  final DateTime? createdAt;
+}
+
+/// Represents the new and pending old resources returned by POST /replace.
+class HostReplacementResult {
+  const HostReplacementResult({
+    required this.hostId,
+    required this.volumeId,
+    this.pendingReplacement,
+  });
+
+  final String hostId;
+  final String volumeId;
+  final PendingReplacement? pendingReplacement;
 }
 
 /// Reports a failed request to the Lifecycle Controller.
@@ -115,6 +158,10 @@ abstract class ControllerClient {
   Future<HostStatus> fetchStatus();
   Future<HostStatus> wake();
   Future<HostStatus> stop();
+  Future<List<VolumeSnapshot>> listSnapshots();
+  Future<VolumeSnapshot> createSnapshot();
+  Future<HostReplacementResult> replaceHost(String snapshotId);
+  Future<void> confirmDeleteReplaced();
 }
 
 /// Calls POST /pair on the Lifecycle Controller using dart:io HttpClient.
@@ -185,6 +232,70 @@ class HttpControllerClient implements ControllerClient {
   @override
   Future<HostStatus> stop() => _requestHostStatus('POST', 'stop');
 
+  @override
+  Future<List<VolumeSnapshot>> listSnapshots() async {
+    final uri = _buildEndpointUri(baseUrl, 'snapshots');
+    final decoded = await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'GET',
+      uri: uri,
+      authToken: authToken,
+    );
+    final rawList = decoded['snapshots'];
+    if (rawList is! List) {
+      throw const ControllerException('Invalid snapshots response.');
+    }
+    return rawList.map(_parseSnapshot).toList(growable: false);
+  }
+
+  @override
+  Future<VolumeSnapshot> createSnapshot() async {
+    final uri = _buildEndpointUri(baseUrl, 'snapshots');
+    final decoded = await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'POST',
+      uri: uri,
+      authToken: authToken,
+    );
+    return _parseSnapshot(decoded['snapshot']);
+  }
+
+  @override
+  Future<HostReplacementResult> replaceHost(String snapshotId) async {
+    final uri = _buildEndpointUri(baseUrl, 'replace');
+    final decoded = await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'POST',
+      uri: uri,
+      authToken: authToken,
+      body: <String, dynamic>{'snapshot_id': snapshotId},
+    );
+    final rawHostId = decoded['host_id'];
+    final rawVolumeId = decoded['volume_id'];
+    if (rawHostId is! String ||
+        rawHostId.isEmpty ||
+        rawVolumeId is! String ||
+        rawVolumeId.isEmpty) {
+      throw const ControllerException('Invalid host replacement response.');
+    }
+    return HostReplacementResult(
+      hostId: rawHostId,
+      volumeId: rawVolumeId,
+      pendingReplacement: _parsePendingReplacement(decoded['pending_replacement']),
+    );
+  }
+
+  @override
+  Future<void> confirmDeleteReplaced() async {
+    final uri = _buildEndpointUri(baseUrl, 'replace/old');
+    await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'DELETE',
+      uri: uri,
+      authToken: authToken,
+    );
+  }
+
   Future<HostStatus> _requestHostStatus(String method, String segment) async {
     final uri = _buildEndpointUri(baseUrl, segment);
     final decoded = await _sendJsonRequest(
@@ -200,9 +311,14 @@ class HttpControllerClient implements ControllerClient {
     }
 
     final rawHostId = decoded['host_id'];
+    final rawVolumeId = decoded['volume_id'];
     return HostStatus(
       state: _stateMap[rawState]!,
       hostId: rawHostId is String && rawHostId.isNotEmpty ? rawHostId : null,
+      volumeId:
+          rawVolumeId is String && rawVolumeId.isNotEmpty ? rawVolumeId : null,
+      pendingReplacement:
+          _parsePendingReplacement(decoded['pending_replacement']),
     );
   }
 
@@ -212,10 +328,53 @@ class HttpControllerClient implements ControllerClient {
   }
 }
 
+VolumeSnapshot _parseSnapshot(Object? raw) {
+  if (raw is! Map<String, dynamic>) {
+    throw const ControllerException('Invalid snapshot item.');
+  }
+  final id = raw['id'];
+  final status = raw['status'];
+  if (id is! String || id.isEmpty || status is! String || status.isEmpty) {
+    throw const ControllerException('Invalid snapshot fields.');
+  }
+  final sizeBytes = raw['size_bytes'];
+  final createdAtRaw = raw['created_at'];
+  DateTime? createdAt;
+  if (createdAtRaw is String && createdAtRaw.isNotEmpty) {
+    createdAt = DateTime.tryParse(createdAtRaw);
+  }
+  return VolumeSnapshot(
+    id: id,
+    status: status,
+    sizeBytes: sizeBytes is int ? sizeBytes : (sizeBytes is num ? sizeBytes.toInt() : null),
+    createdAt: createdAt,
+  );
+}
+
+PendingReplacement? _parsePendingReplacement(Object? raw) {
+  if (raw is! Map<String, dynamic>) {
+    return null;
+  }
+  final hostId = raw['host_id'];
+  final volumeId = raw['volume_id'];
+  final normalizedHost =
+      hostId is String && hostId.isNotEmpty ? hostId : null;
+  final normalizedVolume =
+      volumeId is String && volumeId.isNotEmpty ? volumeId : null;
+  if (normalizedHost == null && normalizedVolume == null) {
+    return null;
+  }
+  return PendingReplacement(
+    hostId: normalizedHost,
+    volumeId: normalizedVolume,
+  );
+}
+
 Uri _buildEndpointUri(Uri baseUrl, String segment) {
+  final extraSegments = segment.split('/').where((s) => s.isNotEmpty);
   final segments = [
     ...baseUrl.pathSegments.where((s) => s.isNotEmpty),
-    segment,
+    ...extraSegments,
   ];
   return baseUrl.replace(pathSegments: segments);
 }
@@ -244,7 +403,8 @@ Future<Map<String, dynamic>> _sendJsonRequest({
     final response = await request.close();
     final rawBody = await response.transform(utf8.decoder).join();
 
-    if (response.statusCode != HttpStatus.ok) {
+    if (response.statusCode < HttpStatus.ok ||
+        response.statusCode >= HttpStatus.multipleChoices) {
       throw ControllerException(
         _extractErrorMessage(rawBody) ?? 'Lifecycle Controller request failed.',
         statusCode: response.statusCode,
