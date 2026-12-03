@@ -15,6 +15,7 @@ import (
 
 	"github.com/hosted-orca/setup/flyapi"
 	"github.com/hosted-orca/setup/installer"
+	"github.com/hosted-orca/setup/manifest"
 )
 
 type recordedCommand struct {
@@ -416,6 +417,155 @@ func TestRunReSetupReusesExistingResourcesAndSkipsAuthLoginWhenSignedIn(t *testi
 		}
 		if strings.Contains(joined, "gh auth setup-git") {
 			t.Fatalf("expected GitHub PAT setup to be skipped when empty")
+		}
+	}
+}
+
+func TestRunAppliesConfigurationWhenManifestProvided(t *testing.T) {
+	t.Parallel()
+
+	flyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/platform/regions":
+			_, _ = w.Write([]byte(`{"regions":[{"code":"sin","deprecated":false}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-config":
+			_, _ = w.Write([]byte(`{"name":"ctrl-config","hostname":"ctrl-config.fly.dev"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-config":
+			_, _ = w.Write([]byte(`{"name":"host-config"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-config/volumes":
+			_, _ = w.Write([]byte(`[{"id":"vol_c","name":"controller_data","region":"sin","size_gb":1,"state":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-config/volumes":
+			_, _ = w.Write([]byte(`[{"id":"vol_h","name":"orca_data","region":"sin","size_gb":40,"state":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-config/machines":
+			_, _ = w.Write([]byte(`[{"id":"mach_h","region":"sin","state":"started","config":{"image":"img:1","mounts":[{"volume":"vol_h","path":"/data"}]}}]`))
+		default:
+			t.Fatalf("unexpected Fly API request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer flyServer.Close()
+
+	runner := &fakeRunner{
+		handler: func(spec installer.CommandSpec, _ string) (string, string, error) {
+			joined := strings.Join(spec.Args, " ")
+			if strings.HasPrefix(joined, "tokens create deploy ") {
+				return "FlyV1 fm2_host\n", "", nil
+			}
+			return "", "", nil
+		},
+	}
+
+	parsed, err := manifest.Parse([]byte(`version: "1"
+configuration:
+  git:
+    name: "Sriram R"
+    email: "sriram@example.invalid"
+  dotfiles: "https://github.com/owner/dotfiles"
+`))
+	if err != nil {
+		t.Fatalf("manifest.Parse error: %v", err)
+	}
+
+	var outBuf bytes.Buffer
+	if _, err := installer.Run(context.Background(), installer.Dependencies{
+		Fly: flyapi.NewClient(flyapi.Config{
+			APIToken:   "org-secret",
+			BaseURL:    flyServer.URL,
+			HTTPClient: flyServer.Client(),
+		}),
+		Runner: runner,
+		In:     strings.NewReader(""),
+		Out:    &outBuf,
+	}, installer.Options{
+		ControllerApp:     "ctrl-config",
+		HostApp:           "host-config",
+		RepoRoot:          findRepoRoot(t),
+		SkipHostBootstrap: true,
+		Manifest:          &parsed,
+	}); err != nil {
+		t.Fatalf("installer.Run error: %v", err)
+	}
+
+	var appliedScript string
+	for _, cmd := range runner.commands {
+		joined := strings.Join(cmd.Args, " ")
+		if strings.Contains(joined, "ssh console") && strings.Contains(joined, "-a host-config") {
+			appliedScript = joined
+		}
+	}
+	if appliedScript == "" {
+		t.Fatalf("expected a fly ssh console command applying Configuration to the Orca Host")
+	}
+	for _, want := range []string{
+		"git config --global user.name",
+		"Sriram R",
+		"git config --global user.email",
+		"sriram@example.invalid",
+		"git clone",
+		"https://github.com/owner/dotfiles",
+		"$HOME/.dotfiles",
+	} {
+		if !strings.Contains(appliedScript, want) {
+			t.Fatalf("applied Configuration script missing %q:\n%s", want, appliedScript)
+		}
+	}
+}
+
+func TestRunSkipsConfigurationWhenManifestNil(t *testing.T) {
+	t.Parallel()
+
+	flyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/platform/regions":
+			_, _ = w.Write([]byte(`{"regions":[{"code":"sin","deprecated":false}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-none":
+			_, _ = w.Write([]byte(`{"name":"ctrl-none","hostname":"ctrl-none.fly.dev"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-none":
+			_, _ = w.Write([]byte(`{"name":"host-none"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-none/volumes":
+			_, _ = w.Write([]byte(`[{"id":"vol_c","name":"controller_data","region":"sin","size_gb":1,"state":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-none/volumes":
+			_, _ = w.Write([]byte(`[{"id":"vol_h","name":"orca_data","region":"sin","size_gb":40,"state":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-none/machines":
+			_, _ = w.Write([]byte(`[{"id":"mach_h","region":"sin","state":"started","config":{"image":"img:1","mounts":[{"volume":"vol_h","path":"/data"}]}}]`))
+		default:
+			t.Fatalf("unexpected Fly API request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer flyServer.Close()
+
+	runner := &fakeRunner{
+		handler: func(spec installer.CommandSpec, _ string) (string, string, error) {
+			joined := strings.Join(spec.Args, " ")
+			if strings.HasPrefix(joined, "tokens create deploy ") {
+				return "FlyV1 fm2_host\n", "", nil
+			}
+			return "", "", nil
+		},
+	}
+
+	var outBuf bytes.Buffer
+	if _, err := installer.Run(context.Background(), installer.Dependencies{
+		Fly: flyapi.NewClient(flyapi.Config{
+			APIToken:   "org-secret",
+			BaseURL:    flyServer.URL,
+			HTTPClient: flyServer.Client(),
+		}),
+		Runner: runner,
+		In:     strings.NewReader(""),
+		Out:    &outBuf,
+	}, installer.Options{
+		ControllerApp:     "ctrl-none",
+		HostApp:           "host-none",
+		RepoRoot:          findRepoRoot(t),
+		SkipHostBootstrap: true,
+	}); err != nil {
+		t.Fatalf("installer.Run error: %v", err)
+	}
+
+	for _, cmd := range runner.commands {
+		joined := strings.Join(cmd.Args, " ")
+		if strings.Contains(joined, "git config --global") {
+			t.Fatalf("expected no Configuration application without a manifest, got %q", joined)
 		}
 	}
 }

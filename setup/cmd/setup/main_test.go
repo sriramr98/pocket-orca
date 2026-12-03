@@ -116,6 +116,122 @@ func TestRunCLIResolvesFlyTokenViaCLIAndProvisionsInstallation(t *testing.T) {
 	}
 }
 
+func TestRunCLIRejectsMalformedManifest(t *testing.T) {
+	t.Parallel()
+
+	badManifest := filepath.Join(t.TempDir(), "host.yaml")
+	if err := os.WriteFile(badManifest, []byte("configuration:\n  git:\n    name: \"Sriram R\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	err := runCLI(
+		context.Background(),
+		[]string{"-manifest", badManifest},
+		func(string) string { return "" },
+		strings.NewReader(""),
+		&out,
+		&errOut,
+		&cliFakeRunner{},
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "version") {
+		t.Fatalf("expected missing version error for malformed manifest, got %v", err)
+	}
+}
+
+func TestRunCLIAppliesManifestConfiguration(t *testing.T) {
+	t.Parallel()
+
+	hostManifest := filepath.Join(t.TempDir(), "host.yaml")
+	if err := os.WriteFile(hostManifest, []byte(`version: "1"
+configuration:
+  git:
+    name: "Sriram R"
+    email: "sriram@example.invalid"
+  dotfiles: "https://github.com/owner/dotfiles"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	flyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer cli-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/platform/regions":
+			_, _ = w.Write([]byte(`{"regions":[{"code":"sin","deprecated":false}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-cfg":
+			_, _ = w.Write([]byte(`{"name":"ctrl-cfg","hostname":"ctrl-cfg.fly.dev"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-cfg":
+			_, _ = w.Write([]byte(`{"name":"host-cfg"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-cfg/volumes":
+			_, _ = w.Write([]byte(`[{"id":"vol_c","name":"controller_data","region":"sin","size_gb":1,"state":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-cfg/volumes":
+			_, _ = w.Write([]byte(`[{"id":"vol_h","name":"orca_data","region":"sin","size_gb":40,"state":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-cfg/machines":
+			_, _ = w.Write([]byte(`[{"id":"mach_h","region":"sin","state":"started","config":{"image":"img:1","mounts":[{"volume":"vol_h","path":"/data"}]}}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer flyServer.Close()
+
+	runner := &cliFakeRunner{
+		handler: func(spec installer.CommandSpec, _ string) (string, string, error) {
+			joined := strings.Join(spec.Args, " ")
+			if spec.Name == "fly" && joined == "auth token" {
+				return "cli-token\n", "", nil
+			}
+			if spec.Name == "fly" && strings.HasPrefix(joined, "tokens create deploy ") {
+				return "FlyV1 fm2_host\n", "", nil
+			}
+			return "", "", nil
+		},
+	}
+
+	var out, errOut bytes.Buffer
+	err := runCLI(
+		context.Background(),
+		[]string{
+			"-controller-app", "ctrl-cfg",
+			"-host-app", "host-cfg",
+			"-repo-root", filepath.Clean(filepath.Join("..", "..")),
+			"-skip-host-bootstrap",
+			"-manifest", hostManifest,
+		},
+		func(string) string { return "" },
+		strings.NewReader(""),
+		&out,
+		&errOut,
+		runner,
+		func(token string) installer.FlyClient {
+			return flyapi.NewClient(flyapi.Config{
+				APIToken:   token,
+				BaseURL:    flyServer.URL,
+				HTTPClient: flyServer.Client(),
+			})
+		},
+	)
+	if err != nil {
+		t.Fatalf("runCLI error: %v", err)
+	}
+
+	var applied bool
+	for _, spec := range runner.commands {
+		joined := strings.Join(spec.Args, " ")
+		if strings.Contains(joined, "ssh console") &&
+			strings.Contains(joined, "git config --global user.name") &&
+			strings.Contains(joined, "Sriram R") {
+			applied = true
+		}
+	}
+	if !applied {
+		t.Fatalf("expected runCLI to apply manifest Configuration over ssh console")
+	}
+}
+
 func TestRunCLIPromptsForMissingAppNamesAndDetectsRepoRoot(t *testing.T) {
 	t.Parallel()
 

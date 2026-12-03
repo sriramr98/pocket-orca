@@ -17,6 +17,7 @@ import (
 	"github.com/hosted-orca/setup/config"
 	"github.com/hosted-orca/setup/flyapi"
 	"github.com/hosted-orca/setup/installer"
+	"github.com/hosted-orca/setup/manifest"
 )
 
 func main() {
@@ -58,6 +59,7 @@ func runCLI(
 		flyToken          = fs.String("fly-token", "", "Fly API token (defaults to FLY_API_TOKEN or fly auth token)")
 		githubPAT         = fs.String("github-pat", "", "Fine-grained GitHub PAT for selected repositories")
 		skipHostBootstrap = fs.Bool("skip-host-bootstrap", false, "Skip remote Orca Relay, GitHub PAT, and Orca Pairing steps")
+		manifestPath      = fs.String("manifest", "", "Path to the Host Manifest (host.yaml)")
 	)
 
 	if err := fs.Parse(args); err != nil {
@@ -70,6 +72,19 @@ func runCLI(
 
 	if *hostVolumeGB <= 0 {
 		return errors.New("Orca Host Fly Volume size must be greater than 0 GB")
+	}
+
+	var hostManifest *manifest.Manifest
+	if strings.TrimSpace(*manifestPath) != "" {
+		data, readErr := os.ReadFile(*manifestPath)
+		if readErr != nil {
+			return fmt.Errorf("read Host Manifest: %w", readErr)
+		}
+		parsed, parseErr := manifest.Parse(data)
+		if parseErr != nil {
+			return parseErr
+		}
+		hostManifest = &parsed
 	}
 
 	inReader := bufio.NewReader(stdin)
@@ -130,6 +145,7 @@ func runCLI(
 		RepoRoot:          resolvedRoot,
 		GitHubPAT:         *githubPAT,
 		SkipHostBootstrap: *skipHostBootstrap,
+		Manifest:          hostManifest,
 	})
 	if err != nil {
 		return err
@@ -175,9 +191,9 @@ func resolveFlyTokenSource(
 
 	const refreshInterval = 30 * time.Second
 	var (
-		mu         sync.Mutex
-		cached     = initial
-		fetchedAt  = time.Now()
+		mu        sync.Mutex
+		cached    = initial
+		fetchedAt = time.Now()
 	)
 	tokenFunc := func(callCtx context.Context) (string, error) {
 		mu.Lock()
