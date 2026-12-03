@@ -62,7 +62,7 @@ make_stub_orca() {
   cat > "${bin_dir}/orca-ide" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-echo "ARGS:\$* HOME:\${HOME:-} TMPDIR:\${TMPDIR:-} MACHINE_ID:\$(cat "\${ORCA_MACHINE_ID_PATH:-/etc/machine-id}" 2>/dev/null || true)" >> "${log_file}"
+echo "ARGS:\$* HOME:\${HOME:-} TMPDIR:\${TMPDIR:-} GH_TOKEN:\${GH_TOKEN:-} MACHINE_ID:\$(cat "\${ORCA_MACHINE_ID_PATH:-/etc/machine-id}" 2>/dev/null || true)" >> "${log_file}"
 if [[ "\${1:-}" == "serve" && "\${2:-}" == "--reclaim-stale-lock" ]]; then
   exit ${reclaim_rc}
 fi
@@ -372,6 +372,30 @@ test_dockerfile_contract() {
   echo "PASS: Dockerfile meets pinned headless Orca Host contract"
 }
 
+test_persisted_host_env_loads_gh_token() {
+  local tmp_root="${TEST_TMP_ROOT}"
+  local data_dir="${tmp_root}/data"
+  local os_machine_id="${tmp_root}/etc-machine-id"
+  local stub_bin="${tmp_root}/bin"
+  local stub_log="${tmp_root}/orca.log"
+  local env_dir="${data_dir}/home/.config/orca-host"
+
+  mkdir -p "$env_dir"
+  printf "export GH_TOKEN='github_pat_test_123'\n" > "${env_dir}/env"
+  make_stub_orca "$stub_bin" "$stub_log" 4
+
+  ORCA_DATA_DIR="$data_dir" \
+  ORCA_MACHINE_ID_PATH="$os_machine_id" \
+  ORCA_BIN="${stub_bin}/orca-ide" \
+    "$ENTRYPOINT" >/dev/null 2>&1
+
+  local log_line
+  log_line="$(tail -n 1 "$stub_log")"
+  assert_matches "GH_TOKEN:github_pat_test_123 " "$log_line" "persisted Host State env must export GH_TOKEN"
+
+  echo "PASS: persisted Host State env exports GH_TOKEN"
+}
+
 run_test() {
   local name="$1"
   local test_tmp
@@ -396,6 +420,7 @@ run_test test_live_lock_refuses_launch_without_deleting_lock
 run_test test_local_dead_lock_or_prior_boot_allows_launch
 run_test test_corrupt_lock_refuses_launch
 run_test test_dockerfile_contract
+run_test test_persisted_host_env_loads_gh_token
 
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 [[ "$FAIL_COUNT" -eq 0 ]]

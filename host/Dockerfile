@@ -34,7 +34,7 @@ ENV HOME=/data/home \
 RUN mkdir -p /data /etc/profile.d \
     && chmod 1777 /tmp \
     && rm -f /etc/machine-id \
-    && printf 'export HOME=/data/home\nexport XDG_CONFIG_HOME=/data/home/.config\nexport TMPDIR=/tmp\nexport PATH="/opt/orca/bin:${PATH}"\n' > /etc/profile.d/orca-host.sh \
+    && printf 'export HOME=/data/home\nexport XDG_CONFIG_HOME=/data/home/.config\nexport TMPDIR=/tmp\nexport PATH="/opt/orca/bin:${PATH}"\n[ -f /data/home/.config/orca-host/env ] && . /data/home/.config/orca-host/env\n' > /etc/profile.d/orca-host.sh \
     && chmod 0644 /etc/profile.d/orca-host.sh
 
 COPY entrypoint.sh /usr/local/bin/orca-host-entrypoint
