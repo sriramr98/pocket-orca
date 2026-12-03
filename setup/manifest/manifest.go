@@ -1,5 +1,6 @@
 // Package manifest parses and validates a versioned Host Manifest and renders
-// the pure, provider-neutral plan the setup tool applies to Host State.
+// the pure, provider-neutral plans the setup tool applies: image build steps
+// for the Toolchain and Host State operations for the Configuration.
 package manifest
 
 import (
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,7 +21,15 @@ const SupportedVersion = "1"
 // Manifest is a parsed and validated Host Manifest.
 type Manifest struct {
 	Version       string         `yaml:"version"`
+	Toolchain     *Toolchain     `yaml:"toolchain"`
 	Configuration *Configuration `yaml:"configuration"`
+}
+
+// Toolchain is the languages, SDKs, and agent-harness CLIs baked into the
+// Orca Host image. For this increment only languages are declared; each
+// language pins an exact version installed via mise.
+type Toolchain struct {
+	Languages map[string]string `yaml:"languages"`
 }
 
 // Configuration is the non-secret per-user settings (Git identity and dotfiles)
@@ -41,6 +51,13 @@ type GitIdentity struct {
 type ConfigurationPlan struct {
 	GitIdentity GitIdentity
 	Dotfiles    string
+}
+
+// ToolchainPlan is the pure, provider-neutral set of image build steps the
+// setup tool bakes into the Orca Host image to realize a Toolchain. It is
+// deterministic and carries no provider-specific fields.
+type ToolchainPlan struct {
+	Steps []string
 }
 
 // Parse parses and validates a Host Manifest document, rejecting unknown keys,
@@ -69,6 +86,9 @@ func validate(m *Manifest) error {
 	if m.Version != SupportedVersion {
 		return fmt.Errorf("unsupported host manifest version %q: supported version is %q", m.Version, SupportedVersion)
 	}
+	if err := validateToolchain(m.Toolchain); err != nil {
+		return err
+	}
 	if m.Configuration == nil {
 		return nil
 	}
@@ -93,6 +113,26 @@ func validate(m *Manifest) error {
 	if m.Configuration.Dotfiles != "" && !isValidDotfilesURL(m.Configuration.Dotfiles) {
 		return fmt.Errorf(`host manifest "configuration.dotfiles" value %q must be an http(s) URL`, m.Configuration.Dotfiles)
 	}
+	return nil
+}
+
+func validateToolchain(t *Toolchain) error {
+	if t == nil {
+		return nil
+	}
+	normalized := make(map[string]string, len(t.Languages))
+	for lang, version := range t.Languages {
+		lang = strings.TrimSpace(lang)
+		version = strings.TrimSpace(version)
+		if lang == "" {
+			return errors.New(`host manifest "toolchain.languages" contains a language with an empty name`)
+		}
+		if version == "" {
+			return fmt.Errorf(`host manifest "toolchain.languages.%s" has no pinned version`, lang)
+		}
+		normalized[lang] = version
+	}
+	t.Languages = normalized
 	return nil
 }
 
@@ -150,6 +190,36 @@ func (p ConfigurationPlan) RenderScript() string {
 		lines = append(lines, "git clone "+shellQuote(p.Dotfiles)+` "$HOME/.dotfiles"`)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// ToolchainPlan returns the pure image build steps that realize this
+// Manifest's Toolchain. Languages install via mise with pinned versions and
+// download verification. It is empty when no languages are declared.
+func (m Manifest) ToolchainPlan() ToolchainPlan {
+	if m.Toolchain == nil || len(m.Toolchain.Languages) == 0 {
+		return ToolchainPlan{}
+	}
+
+	langs := make([]string, 0, len(m.Toolchain.Languages))
+	for lang := range m.Toolchain.Languages {
+		langs = append(langs, lang)
+	}
+	sort.Strings(langs)
+
+	steps := make([]string, 0, len(langs)+2)
+	for _, lang := range langs {
+		steps = append(steps, "mise install "+lang+"@"+m.Toolchain.Languages[lang])
+	}
+	// Record exact versions and checksums, then re-install from the lockfile so
+	// downloads are verified rather than silently drifting.
+	steps = append(steps, "mise lock", "mise install --locked")
+	return ToolchainPlan{Steps: steps}
+}
+
+// RenderScript renders the plan as a POSIX shell script the setup tool bakes
+// into the Orca Host image. It is empty when the plan has no steps.
+func (p ToolchainPlan) RenderScript() string {
+	return strings.Join(p.Steps, "\n")
 }
 
 func shellQuote(s string) string {
