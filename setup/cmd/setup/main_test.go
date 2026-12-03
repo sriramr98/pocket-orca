@@ -154,4 +154,26 @@ func TestRunCLIPromptsForMissingAppNamesAndDetectsRepoRoot(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error when app name is empty")
 	}
+
+	out.Reset()
+	errOut.Reset()
+	err = runCLI(
+		context.Background(),
+		[]string{
+			"-controller-app", "ctrl-cli",
+			"-host-app", "host-cli",
+			"-region", "iad",
+			"-fly-token", "tok",
+			"-skip-host-bootstrap",
+		},
+		func(string) string { return "" },
+		strings.NewReader(""),
+		&out,
+		&errOut,
+		&cliFakeRunner{},
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "unsupported Fly region") {
+		t.Fatalf("expected unsupported Fly region error for -region iad, got %v", err)
+	}
 }

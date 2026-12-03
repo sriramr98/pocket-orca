@@ -62,6 +62,7 @@ func newControllerHandler(getenv func(string) string) (http.Handler, error) {
 		AppName:   getenv("FLY_HOST_APP"),
 		APIToken:  getenv("FLY_API_TOKEN"),
 		BaseURL:   getenv("FLY_API_BASE_URL"),
+		Region:    getenv("FLY_REGION"),
 		HostImage: getenv("ORCA_HOST_IMAGE"),
 	})
 

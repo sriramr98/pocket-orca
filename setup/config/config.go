@@ -6,7 +6,23 @@ import (
 	"strings"
 )
 
-const DefaultRegion = "sin"
+const (
+	DefaultRegion  = "sin"
+	FallbackRegion = "bom"
+)
+
+// ValidateRegion restricts Fly regions to sin or optional bom (which falls back to sin).
+func ValidateRegion(region string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(region))
+	switch normalized {
+	case "", DefaultRegion:
+		return DefaultRegion, nil
+	case FallbackRegion:
+		return FallbackRegion, nil
+	default:
+		return "", fmt.Errorf("unsupported Fly region %q: only %q (or %q fallback to %q) is supported", region, DefaultRegion, FallbackRegion, DefaultRegion)
+	}
+}
 
 // RenderControllerFlyTOML builds the Fly.io configuration for the Lifecycle Controller.
 func RenderControllerFlyTOML(region string) string {
@@ -62,9 +78,9 @@ func RenderHostFlyTOML(region string) string {
 }
 
 func normalizeRegion(region string) string {
-	trimmed := strings.TrimSpace(region)
-	if trimmed == "" {
+	validated, err := ValidateRegion(region)
+	if err != nil {
 		return DefaultRegion
 	}
-	return trimmed
+	return validated
 }

@@ -70,11 +70,15 @@ type platformRegionsResponse struct {
 	Regions []platformRegion `json:"regions"`
 }
 
-// ResolveRegion checks region availability via Fly.io and falls back to sin when needed.
+// ResolveRegion checks region availability via Fly.io for sin or optional bom fallback to sin.
 func (c *Client) ResolveRegion(ctx context.Context, preferred string) (RegionResolution, error) {
 	target := strings.ToLower(strings.TrimSpace(preferred))
-	if target == "" {
+	switch target {
+	case "", defaultRegion:
 		target = defaultRegion
+	case "bom":
+	default:
+		return RegionResolution{}, fmt.Errorf("unsupported Fly region %q: only %q (or %q fallback to %q) is supported", preferred, defaultRegion, "bom", defaultRegion)
 	}
 
 	endpoint := fmt.Sprintf("%s/v1/platform/regions", c.baseURL)
@@ -368,6 +372,23 @@ func (c *Client) StartMachine(ctx context.Context, appName, machineID string) er
 		}
 	}
 	return fmt.Errorf("start Fly Machine %q: %w", machineID, err)
+}
+
+// RestartMachine restarts machineID inside appName so process environments reload.
+func (c *Client) RestartMachine(ctx context.Context, appName, machineID string) error {
+	if strings.TrimSpace(appName) == "" || strings.TrimSpace(machineID) == "" {
+		return errors.New("Fly App name and machine ID are required")
+	}
+	endpoint := fmt.Sprintf(
+		"%s/v1/apps/%s/machines/%s/restart",
+		c.baseURL,
+		url.PathEscape(appName),
+		url.PathEscape(machineID),
+	)
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, nil, nil); err != nil {
+		return fmt.Errorf("restart Fly Machine %q: %w", machineID, err)
+	}
+	return nil
 }
 
 type httpStatusError struct {

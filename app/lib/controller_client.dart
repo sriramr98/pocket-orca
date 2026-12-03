@@ -36,7 +36,7 @@ class HostStatus {
   final PendingReplacement? pendingReplacement;
 }
 
-/// Represents a Fly Volume snapshot returned by the Lifecycle Controller.
+/// Represents a Host State snapshot returned by the Lifecycle Controller.
 class VolumeSnapshot {
   const VolumeSnapshot({
     required this.id,
@@ -145,7 +145,7 @@ Uri validateControllerUrl(String rawUrl) {
   return uri;
 }
 
-/// Exchanges a one-time pairing code with the Lifecycle Controller.
+/// Exchanges a one-time Controller Pairing code with the Lifecycle Controller.
 abstract class ControllerPairingClient {
   Future<PairingCredentials> pair({
     required Uri controllerUrl,
@@ -187,7 +187,7 @@ class HttpControllerPairingClient implements ControllerPairingClient {
     final rawToken = decoded['token'];
     if (rawToken is! String || rawToken.isEmpty) {
       throw const ControllerException(
-        'Invalid Lifecycle Controller pairing response.',
+        'Invalid Controller Pairing response.',
       );
     }
 

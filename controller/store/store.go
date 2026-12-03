@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/hosted-orca/controller/hostprovider"
 )
 
 const stateFileName = "controller-state.json"
@@ -136,19 +138,19 @@ func (s *Store) HostMetadata() (hostID string, volumeID string) {
 
 // RecordHostReplacement updates the active Orca Host machine and volume IDs and
 // saves the previous resource IDs until explicit deletion confirmation.
-func (s *Store) RecordHostReplacement(newHostID, newVolumeID, oldHostID, oldVolumeID string) error {
-	if newHostID == "" || newVolumeID == "" {
+func (s *Store) RecordHostReplacement(next, prev hostprovider.HostRef) error {
+	if next.HostID == "" || next.VolumeID == "" {
 		return errors.New("new host ID and volume ID are required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.state.HostID = newHostID
-	s.state.VolumeID = newVolumeID
-	if oldHostID != "" || oldVolumeID != "" {
+	s.state.HostID = next.HostID
+	s.state.VolumeID = next.VolumeID
+	if prev.HostID != "" || prev.VolumeID != "" {
 		s.state.PendingReplacedHost = &pendingReplacedHost{
-			HostID:   oldHostID,
-			VolumeID: oldVolumeID,
+			HostID:   prev.HostID,
+			VolumeID: prev.VolumeID,
 		}
 	} else {
 		s.state.PendingReplacedHost = nil

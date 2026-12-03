@@ -349,7 +349,7 @@ void main() {
       addTearDown(server.close);
 
       var statusCode = HttpStatus.unauthorized;
-      var body = '{"error":"invalid pairing code"}';
+      var body = '{"error":"invalid controller pairing code"}';
 
       server.listen((request) async {
         request.response.statusCode = statusCode;

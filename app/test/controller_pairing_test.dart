@@ -130,7 +130,7 @@ void main() {
     expect(builtFor?.authToken, 'saved-token');
     expect(find.text('Orca Host Status'), findsOneWidget);
     expect(find.text('Started'), findsOneWidget);
-    expect(find.text('Controller Pairing'), findsNothing);
+    expect(find.widgetWithText(AppBar, 'Controller Pairing'), findsNothing);
   });
 
   testWidgets('manual Controller Pairing persists credentials and opens status',
@@ -157,17 +157,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Controller Pairing'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Controller Pairing'), findsOneWidget);
 
     await tester.enterText(
       find.widgetWithText(TextFormField, 'Lifecycle Controller URL'),
       'https://ctrl.fly.dev',
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Pairing Code'),
+      find.widgetWithText(TextFormField, 'Controller Pairing Code'),
       'manual-secret',
     );
-    await tester.tap(find.widgetWithText(FilledButton, 'Pair'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Controller Pairing'));
     await tester.pumpAndSettle();
 
     expect(pairingClient.calls, hasLength(1));
@@ -262,7 +262,7 @@ void main() {
 
     expect(storage.clearCount, 1);
     expect(await storage.read(), isNull);
-    expect(find.text('Controller Pairing'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Controller Pairing'), findsOneWidget);
   });
 
   testWidgets('401 Unauthorized clears credentials and returns to pairing screen',
@@ -289,7 +289,7 @@ void main() {
 
     expect(storage.clearCount, 1);
     expect(await storage.read(), isNull);
-    expect(find.text('Controller Pairing'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Controller Pairing'), findsOneWidget);
     expect(
       find.text('Your Controller Pairing session expired. Pair the Lifecycle App again.'),
       findsOneWidget,
@@ -300,7 +300,7 @@ void main() {
       (tester) async {
     final storage = FakePairingStorage();
     final pairingClient = FakePairingClient((_, _) async {
-      throw const ControllerException('invalid pairing code', statusCode: 401);
+      throw const ControllerException('invalid controller pairing code', statusCode: 401);
     });
 
     await tester.pumpWidget(
@@ -314,11 +314,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Pair'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Controller Pairing'));
     await tester.pumpAndSettle();
 
     expect(find.text('Enter the Lifecycle Controller URL.'), findsOneWidget);
-    expect(find.text('Enter the pairing code.'), findsOneWidget);
+    expect(find.text('Enter the Controller Pairing code.'), findsOneWidget);
     expect(pairingClient.calls, isEmpty);
 
     await tester.enterText(
@@ -326,15 +326,15 @@ void main() {
       'https://ctrl.fly.dev',
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Pairing Code'),
+      find.widgetWithText(TextFormField, 'Controller Pairing Code'),
       'used-code',
     );
-    await tester.tap(find.widgetWithText(FilledButton, 'Pair'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Controller Pairing'));
     await tester.pumpAndSettle();
 
-    expect(find.text('HTTP 401: invalid pairing code'), findsOneWidget);
+    expect(find.text('HTTP 401: invalid controller pairing code'), findsOneWidget);
     expect(await storage.read(), isNull);
-    expect(find.text('Controller Pairing'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Controller Pairing'), findsOneWidget);
   });
 
   testWidgets('401 Unauthorized on Wake clears credentials and returns to pairing',
@@ -367,7 +367,7 @@ void main() {
 
     expect(storage.clearCount, 1);
     expect(await storage.read(), isNull);
-    expect(find.text('Controller Pairing'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Controller Pairing'), findsOneWidget);
     expect(
       find.text(
         'Your Controller Pairing session expired. Pair the Lifecycle App again.',
@@ -410,6 +410,6 @@ void main() {
 
     expect(storage.clearCount, 1);
     expect(await storage.read(), isNull);
-    expect(find.text('Controller Pairing'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Controller Pairing'), findsOneWidget);
   });
 }

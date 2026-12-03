@@ -28,10 +28,6 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>The Lifecycle App needs camera access to scan Controller Pairing QR codes.</string>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>orca</string>
-	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -153,7 +153,7 @@ class _ControllerPairingScreenState extends State<ControllerPairingScreen> {
                     const SizedBox(height: 16),
                   ],
                   const Text(
-                    'Scan the Controller Pairing QR code or enter the Lifecycle Controller URL and pairing code.',
+                    'Scan the Controller Pairing QR code or enter the Lifecycle Controller URL and Controller Pairing code.',
                   ),
                   const SizedBox(height: 16),
                   OutlinedButton.icon(
@@ -204,12 +204,12 @@ class _ControllerPairingScreenState extends State<ControllerPairingScreen> {
                     controller: _codeController,
                     enabled: !_submitting,
                     decoration: const InputDecoration(
-                      labelText: 'Pairing Code',
+                      labelText: 'Controller Pairing Code',
                       border: OutlineInputBorder(),
                     ),
                     validator: (value) {
                       if (value == null || value.trim().isEmpty) {
-                        return 'Enter the pairing code.';
+                        return 'Enter the Controller Pairing code.';
                       }
                       return null;
                     },
@@ -232,7 +232,7 @@ class _ControllerPairingScreenState extends State<ControllerPairingScreen> {
                             width: 20,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Text('Pair'),
+                        : const Text('Controller Pairing'),
                   ),
                 ],
               ),

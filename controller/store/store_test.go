@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hosted-orca/controller/hostprovider"
 	"github.com/hosted-orca/controller/store"
 )
 
@@ -186,7 +187,10 @@ func TestStorePersistsAndClearsHostReplacementStateAcrossReload(t *testing.T) {
 		t.Fatal("expected no pending replacement initially")
 	}
 
-	if err := st.RecordHostReplacement("mach-new", "vol-new", "mach-old", "vol-old"); err != nil {
+	if err := st.RecordHostReplacement(
+		hostprovider.HostRef{HostID: "mach-new", VolumeID: "vol-new"},
+		hostprovider.HostRef{HostID: "mach-old", VolumeID: "vol-old"},
+	); err != nil {
 		t.Fatalf("record host replacement: %v", err)
 	}
 

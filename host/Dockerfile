@@ -5,17 +5,27 @@ ARG ORCA_VERSION=1.4.287
 ARG ORCA_SERVER_URL="https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}/orca-server-linux-x64.tar.gz"
 ARG ORCA_SERVER_SHA256="a3a0240109ff4d968b5916eb83ae33b7bac2922179357e68fcfe3556b6ab1e15"
 
-# Install runtime dependencies, process reaper, Git, and GitHub CLI.
+# Install runtime dependencies, build tools, Node.js, process reaper, Git, and GitHub CLI.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+        build-essential \
         ca-certificates \
         curl \
         gh \
         git \
         libgcc-s1 \
         libstdc++6 \
+        nodejs \
+        npm \
         tini \
     && rm -rf /var/lib/apt/lists/*
+
+# Install configurable agent CLIs globally.
+ARG AGENT_CLI_PACKAGES="@anthropic-ai/claude-code"
+RUN if [ -n "${AGENT_CLI_PACKAGES}" ]; then \
+        npm install -g --no-audit --no-fund ${AGENT_CLI_PACKAGES} \
+        && npm cache clean --force; \
+    fi
 
 # Install pinned headless Orca server archive and verify SHA256 checksum.
 RUN curl -fsSL "${ORCA_SERVER_URL}" -o /tmp/orca-server.tar.gz \

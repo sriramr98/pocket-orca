@@ -85,3 +85,91 @@ func TestNewControllerServerWiresPersistentStoreAndPairing(t *testing.T) {
 		t.Fatalf("expected 401 on reused secret after restart, got %d", reuseResp.StatusCode)
 	}
 }
+
+func TestNewControllerHandlerHonorsFlyRegion(t *testing.T) {
+	t.Parallel()
+
+	var createVolumeRegion string
+	var createMachineRegion string
+
+	flyAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-bom/volumes/vol-old/snapshots":
+			_, _ = w.Write([]byte(`[{"id":"vs_1","status":"created"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-bom/machines/mach-old":
+			_, _ = w.Write([]byte(`{"id":"mach-old","region":"bom","config":{"image":"img:1"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/orca-host-bom/volumes/vol-old":
+			_, _ = w.Write([]byte(`{"id":"vol-old","name":"orca_data","region":"bom","size_gb":40}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/orca-host-bom/volumes":
+			var body struct {
+				Region string `json:"region"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode create volume: %v", err)
+			}
+			createVolumeRegion = body.Region
+			_, _ = w.Write([]byte(`{"id":"vol-new","state":"created","region":"bom"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/orca-host-bom/machines":
+			var body struct {
+				Region string `json:"region"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode create machine: %v", err)
+			}
+			createMachineRegion = body.Region
+			_, _ = w.Write([]byte(`{"id":"mach-new","state":"started","region":"bom"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer flyAPI.Close()
+
+	env := map[string]string{
+		"CONTROLLER_DATA_DIR":       t.TempDir(),
+		"ORCA_HOST_ID":              "mach-old",
+		"ORCA_VOLUME_ID":            "vol-old",
+		"CONTROLLER_PAIRING_SECRET": "boot-secret",
+		"FLY_HOST_APP":              "orca-host-bom",
+		"FLY_REGION":                "bom",
+		"FLY_API_TOKEN":             "fly-token",
+		"FLY_API_BASE_URL":          flyAPI.URL,
+	}
+	handler, err := newControllerHandler(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatalf("build controller handler: %v", err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	pairResp, err := srv.Client().Post(srv.URL+"/pair", "application/json", bytes.NewBufferString(`{"code":"boot-secret"}`))
+	if err != nil {
+		t.Fatalf("post /pair: %v", err)
+	}
+	defer pairResp.Body.Close()
+	var pairBody struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(pairResp.Body).Decode(&pairBody); err != nil {
+		t.Fatalf("decode pair response: %v", err)
+	}
+
+	replaceReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/replace", bytes.NewBufferString(`{"snapshot_id":"vs_1"}`))
+	replaceReq.Header.Set("Authorization", "Bearer "+pairBody.Token)
+	replaceReq.Header.Set("Content-Type", "application/json")
+	replaceResp, err := srv.Client().Do(replaceReq)
+	if err != nil {
+		t.Fatalf("post /replace: %v", err)
+	}
+	_ = replaceResp.Body.Close()
+	if replaceResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on /replace, got %d", replaceResp.StatusCode)
+	}
+
+	if createVolumeRegion != "bom" {
+		t.Fatalf("expected volume region bom from FLY_REGION, got %q", createVolumeRegion)
+	}
+	if createMachineRegion != "bom" {
+		t.Fatalf("expected machine region bom from FLY_REGION, got %q", createMachineRegion)
+	}
+}
