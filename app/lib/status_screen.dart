@@ -6,9 +6,13 @@ class HostStatusScreen extends StatefulWidget {
   const HostStatusScreen({
     super.key,
     required this.client,
+    this.onUnauthorized,
+    this.onUnpair,
   });
 
   final ControllerClient client;
+  final VoidCallback? onUnauthorized;
+  final VoidCallback? onUnpair;
 
   @override
   State<HostStatusScreen> createState() => _HostStatusScreenState();
@@ -91,6 +95,18 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
         _status = status;
         _loading = false;
       });
+    } on ControllerException catch (e) {
+      if (!mounted) {
+        return;
+      }
+      if (e.statusCode == 401 && widget.onUnauthorized != null) {
+        widget.onUnauthorized!();
+        return;
+      }
+      setState(() {
+        _errorMessage = e.toString();
+        _loading = false;
+      });
     } catch (e) {
       if (!mounted) {
         return;
@@ -107,6 +123,13 @@ class _HostStatusScreenState extends State<HostStatusScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Orca Host Status'),
+        actions: [
+          if (widget.onUnpair != null)
+            TextButton(
+              onPressed: widget.onUnpair,
+              child: const Text('Unpair'),
+            ),
+        ],
       ),
       body: Center(
         child: Padding(

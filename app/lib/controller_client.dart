@@ -33,9 +33,125 @@ class ControllerException implements Exception {
       statusCode == null ? message : 'HTTP $statusCode: $message';
 }
 
+/// Stores the Lifecycle Controller URL and active bearer token.
+class PairingCredentials {
+  const PairingCredentials({
+    required this.controllerUrl,
+    required this.authToken,
+  });
+
+  final Uri controllerUrl;
+  final String authToken;
+}
+
+/// Holds the Lifecycle Controller URL and one-time code from a Controller Pairing payload.
+class PairingPayload {
+  const PairingPayload({
+    required this.controllerUrl,
+    required this.pairingCode,
+  });
+
+  final Uri controllerUrl;
+  final String pairingCode;
+}
+
+/// Parses a QR code payload for Controller Pairing.
+PairingPayload parseControllerPairingPayload(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    throw const FormatException('Controller Pairing payload is empty.');
+  }
+
+  String? rawUrl;
+  String? rawCode;
+
+  if (trimmed.startsWith('{')) {
+    final decoded = jsonDecode(trimmed);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Invalid Controller Pairing JSON payload.');
+    }
+    rawUrl = decoded['url'] as String?;
+    rawCode = decoded['code'] as String?;
+  } else {
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) {
+      throw const FormatException('Invalid Controller Pairing URI.');
+    }
+    rawUrl = uri.queryParameters['url'];
+    rawCode = uri.queryParameters['code'];
+  }
+
+  final normalizedUrl = validateControllerUrl(rawUrl ?? '');
+  final code = (rawCode ?? '').trim();
+  if (code.isEmpty) {
+    throw const FormatException('Controller Pairing code is missing.');
+  }
+
+  return PairingPayload(controllerUrl: normalizedUrl, pairingCode: code);
+}
+
+/// Validates and normalizes a Lifecycle Controller URL.
+Uri validateControllerUrl(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    throw const FormatException('Enter a valid http or https URL.');
+  }
+  return uri;
+}
+
+/// Exchanges a one-time pairing code with the Lifecycle Controller.
+abstract class ControllerPairingClient {
+  Future<PairingCredentials> pair({
+    required Uri controllerUrl,
+    required String pairingCode,
+  });
+}
+
 /// Defines the boundary between the Lifecycle App and the Lifecycle Controller.
 abstract class ControllerClient {
   Future<HostStatus> fetchStatus();
+}
+
+/// Calls POST /pair on the Lifecycle Controller using dart:io HttpClient.
+class HttpControllerPairingClient implements ControllerPairingClient {
+  HttpControllerPairingClient({HttpClient? httpClient})
+      : _httpClient = httpClient ?? HttpClient();
+
+  final HttpClient _httpClient;
+
+  @override
+  Future<PairingCredentials> pair({
+    required Uri controllerUrl,
+    required String pairingCode,
+  }) async {
+    final uri = _buildEndpointUri(controllerUrl, 'pair');
+    final decoded = await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'POST',
+      uri: uri,
+      body: <String, dynamic>{'code': pairingCode.trim()},
+    );
+
+    final rawToken = decoded['token'];
+    if (rawToken is! String || rawToken.isEmpty) {
+      throw const ControllerException(
+        'Invalid Lifecycle Controller pairing response.',
+      );
+    }
+
+    return PairingCredentials(
+      controllerUrl: controllerUrl,
+      authToken: rawToken,
+    );
+  }
+
+  /// Closes the underlying HTTP client.
+  void close({bool force = false}) {
+    _httpClient.close(force: force);
+  }
 }
 
 /// Calls the Lifecycle Controller HTTP API using dart:io HttpClient.
@@ -60,76 +176,98 @@ class HttpControllerClient implements ControllerClient {
 
   @override
   Future<HostStatus> fetchStatus() async {
-    final uri = _endpointUri('status');
-    try {
-      final request = await _httpClient.getUrl(uri);
-      request.headers.set(
-        HttpHeaders.authorizationHeader,
-        'Bearer $authToken',
-      );
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    final uri = _buildEndpointUri(baseUrl, 'status');
+    final decoded = await _sendJsonRequest(
+      httpClient: _httpClient,
+      method: 'GET',
+      uri: uri,
+      authToken: authToken,
+    );
 
-      final response = await request.close();
-      final rawBody = await response.transform(utf8.decoder).join();
-
-      if (response.statusCode != HttpStatus.ok) {
-        throw ControllerException(
-          _extractErrorMessage(rawBody) ?? 'Lifecycle Controller request failed.',
-          statusCode: response.statusCode,
-        );
-      }
-
-      final decoded = jsonDecode(rawBody);
-      if (decoded is! Map<String, dynamic>) {
-        throw const ControllerException('Invalid Lifecycle Controller response.');
-      }
-
-      final rawState = decoded['status'];
-      if (rawState is! String || !_stateMap.containsKey(rawState)) {
-        throw ControllerException('Unsupported Orca Host status: $rawState.');
-      }
-
-      final rawHostId = decoded['host_id'];
-      return HostStatus(
-        state: _stateMap[rawState]!,
-        hostId: rawHostId is String && rawHostId.isNotEmpty ? rawHostId : null,
-      );
-    } on ControllerException {
-      rethrow;
-    } on SocketException catch (e) {
-      throw ControllerException('Network error: ${e.message}');
-    } on FormatException {
-      throw const ControllerException('Invalid JSON from Lifecycle Controller.');
-    } catch (e) {
-      throw ControllerException('Request failed: $e');
+    final rawState = decoded['status'];
+    if (rawState is! String || !_stateMap.containsKey(rawState)) {
+      throw ControllerException('Unsupported Orca Host status: $rawState.');
     }
-  }
 
-  Uri _endpointUri(String segment) {
-    final segments = [
-      ...baseUrl.pathSegments.where((s) => s.isNotEmpty),
-      segment,
-    ];
-    return baseUrl.replace(pathSegments: segments);
-  }
-
-  String? _extractErrorMessage(String rawBody) {
-    if (rawBody.trim().isEmpty) {
-      return null;
-    }
-    try {
-      final decoded = jsonDecode(rawBody);
-      if (decoded is Map<String, dynamic> && decoded['error'] is String) {
-        return decoded['error'] as String;
-      }
-    } catch (_) {
-      // Ignore malformed error JSON and fall back to default message.
-    }
-    return null;
+    final rawHostId = decoded['host_id'];
+    return HostStatus(
+      state: _stateMap[rawState]!,
+      hostId: rawHostId is String && rawHostId.isNotEmpty ? rawHostId : null,
+    );
   }
 
   /// Closes the underlying HTTP client.
   void close({bool force = false}) {
     _httpClient.close(force: force);
   }
+}
+
+Uri _buildEndpointUri(Uri baseUrl, String segment) {
+  final segments = [
+    ...baseUrl.pathSegments.where((s) => s.isNotEmpty),
+    segment,
+  ];
+  return baseUrl.replace(pathSegments: segments);
+}
+
+Future<Map<String, dynamic>> _sendJsonRequest({
+  required HttpClient httpClient,
+  required String method,
+  required Uri uri,
+  String? authToken,
+  Map<String, dynamic>? body,
+}) async {
+  try {
+    final request = await httpClient.openUrl(method, uri);
+    if (authToken != null) {
+      request.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer $authToken',
+      );
+    }
+    request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    if (body != null) {
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode(body));
+    }
+
+    final response = await request.close();
+    final rawBody = await response.transform(utf8.decoder).join();
+
+    if (response.statusCode != HttpStatus.ok) {
+      throw ControllerException(
+        _extractErrorMessage(rawBody) ?? 'Lifecycle Controller request failed.',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final decoded = jsonDecode(rawBody);
+    if (decoded is! Map<String, dynamic>) {
+      throw const ControllerException('Invalid Lifecycle Controller response.');
+    }
+    return decoded;
+  } on ControllerException {
+    rethrow;
+  } on SocketException catch (e) {
+    throw ControllerException('Network error: ${e.message}');
+  } on FormatException {
+    throw const ControllerException('Invalid JSON from Lifecycle Controller.');
+  } catch (e) {
+    throw ControllerException('Request failed: $e');
+  }
+}
+
+String? _extractErrorMessage(String rawBody) {
+  if (rawBody.trim().isEmpty) {
+    return null;
+  }
+  try {
+    final decoded = jsonDecode(rawBody);
+    if (decoded is Map<String, dynamic> && decoded['error'] is String) {
+      return decoded['error'] as String;
+    }
+  } catch (_) {
+    // Ignore malformed error JSON and fall back to default message.
+  }
+  return null;
 }

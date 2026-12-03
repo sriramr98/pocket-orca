@@ -9,6 +9,7 @@ import (
 
 	"github.com/hosted-orca/controller/fly"
 	"github.com/hosted-orca/controller/server"
+	"github.com/hosted-orca/controller/store"
 )
 
 func main() {
@@ -17,17 +18,10 @@ func main() {
 		port = "8080"
 	}
 
-	provider := fly.NewProvider(fly.Config{
-		AppName:  os.Getenv("FLY_HOST_APP"),
-		APIToken: os.Getenv("FLY_API_TOKEN"),
-		BaseURL:  os.Getenv("FLY_API_BASE_URL"),
-	})
-
-	handler := server.NewHandler(server.Config{
-		HostID:    os.Getenv("ORCA_HOST_ID"),
-		Provider:  provider,
-		AuthToken: os.Getenv("CONTROLLER_AUTH_TOKEN"),
-	})
+	handler, err := newControllerHandler(os.Getenv)
+	if err != nil {
+		log.Fatalf("Initialize Lifecycle Controller: %v", err)
+	}
 
 	srv := &http.Server{
 		Addr:              "0.0.0.0:" + port,
@@ -39,4 +33,40 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("Lifecycle Controller stopped: %v", err)
 	}
+}
+
+func newControllerHandler(getenv func(string) string) (http.Handler, error) {
+	dataDir := getenv("CONTROLLER_DATA_DIR")
+	if dataDir == "" {
+		dataDir = "./data"
+	}
+
+	st, err := store.Open(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.SeedHostMetadata(getenv("ORCA_HOST_ID"), getenv("ORCA_VOLUME_ID")); err != nil {
+		return nil, err
+	}
+	if secretHash := getenv("CONTROLLER_PAIRING_SECRET_HASH"); secretHash != "" {
+		if err := st.SeedPairingSecretHash(secretHash); err != nil {
+			return nil, err
+		}
+	} else if secret := getenv("CONTROLLER_PAIRING_SECRET"); secret != "" {
+		if err := st.SeedPairingSecret(secret); err != nil {
+			return nil, err
+		}
+	}
+
+	provider := fly.NewProvider(fly.Config{
+		AppName:  getenv("FLY_HOST_APP"),
+		APIToken: getenv("FLY_API_TOKEN"),
+		BaseURL:  getenv("FLY_API_BASE_URL"),
+	})
+
+	return server.NewHandler(server.Config{
+		HostID:   getenv("ORCA_HOST_ID"),
+		Provider: provider,
+		Store:    st,
+	}), nil
 }
