@@ -58,11 +58,19 @@ func RenderControllerFlyTOML(region string) string {
 
 // RenderHostFlyTOML builds the Fly.io configuration for the Orca Host.
 func RenderHostFlyTOML(region string) string {
+	return RenderHostFlyTOMLWithDockerfile(region, "Dockerfile")
+}
+
+// RenderHostFlyTOMLWithDockerfile builds the Fly.io configuration for the Orca
+// Host using the given Dockerfile in the [build] section. The Toolchain build
+// uses a generated Dockerfile, so this lets the caller point the build at it
+// while keeping the same volume mount so Host State is preserved.
+func RenderHostFlyTOMLWithDockerfile(region, dockerfile string) string {
 	r := normalizeRegion(region)
 	return fmt.Sprintf(`primary_region = %q
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = %q
 
 [[vm]]
   size = "shared-cpu-2x"
@@ -74,7 +82,7 @@ func RenderHostFlyTOML(region string) string {
 
 [[restart]]
   policy = "on-failure"
-`, r)
+`, r, dockerfile)
 }
 
 func normalizeRegion(region string) string {

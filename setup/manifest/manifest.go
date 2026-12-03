@@ -5,6 +5,8 @@ package manifest
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -411,6 +413,41 @@ func renderHarnessInstall(name, version string) string {
 // into the Orca Host image. It is empty when the plan has no steps.
 func (p ToolchainPlan) RenderScript() string {
 	return strings.Join(p.Steps, "\n")
+}
+
+// ToolchainFingerprint returns a stable hash identifying the image build that
+// realizes this Manifest's Toolchain. It is the SHA-256 of the rendered build
+// steps, so a Configuration-only change leaves it unchanged. It returns ""
+// when the Toolchain is empty, so callers can treat an empty fingerprint as
+// "no toolchain to bake".
+func (m Manifest) ToolchainFingerprint() string {
+	script := m.ToolchainPlan().RenderScript()
+	if script == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(script))
+	return hex.EncodeToString(sum[:])
+}
+
+// RenderDockerfile returns base with the Toolchain baked in as an additional
+// image layer: mise is installed first, then each rendered step becomes a RUN
+// instruction. It returns base unchanged when the plan has no steps.
+func (p ToolchainPlan) RenderDockerfile(base string) string {
+	if len(p.Steps) == 0 {
+		return base
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(base, "\n"))
+	b.WriteString("\n\n")
+	b.WriteString("# Install mise, the version manager that pins each declared language.\n")
+	b.WriteString("RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh\n")
+	b.WriteString("ENV MISE_DATA_DIR=/opt/mise\n")
+	b.WriteString("\n")
+	b.WriteString("# Bake the declared Toolchain into the image.\n")
+	for _, step := range p.Steps {
+		b.WriteString("RUN " + step + "\n")
+	}
+	return b.String()
 }
 
 func shellQuote(s string) string {
