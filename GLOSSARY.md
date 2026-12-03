@@ -55,3 +55,23 @@ _Avoid_: Workspace State, root disk, local state
 **Installation**:
 An independent single-user deployment of Hosted Orca containing one **Orca Host**, its **Lifecycle Controller**, and one selected **Host Provider**.
 _Avoid_: Account, tenant
+
+**Host Manifest**:
+A versioned `host.yaml` declaration of an **Installation**'s **Toolchain**, **Configuration**, and **Credentials**.
+_Avoid_: recipe, provisioning file
+
+**Host Provisioning**:
+The one-time process that builds the **Orca Host** container image from a **Host Manifest**'s **Toolchain** and applies its **Configuration** and **Credentials** to **Host State**.
+_Avoid_: bootstrap, one-time setup
+
+**Toolchain**:
+The languages, SDKs, and agent-harness CLIs baked into the **Orca Host** container image, version-pinned so an **Installation** is reproducible.
+_Avoid_: dependencies, packages
+
+**Configuration**:
+Non-secret per-user settings (such as Git identity and dotfiles) stored in **Host State**.
+_Avoid_: settings, preferences
+
+**Credentials**:
+Secret material (personal access tokens, API keys, and harness logins) the **Orca Host** uses on the user's behalf, stored in **Host State**.
+_Avoid_: secrets, tokens
