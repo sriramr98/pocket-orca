@@ -25,6 +25,7 @@ type Manifest struct {
 	Version       string         `yaml:"version"`
 	Toolchain     *Toolchain     `yaml:"toolchain"`
 	Configuration *Configuration `yaml:"configuration"`
+	Credentials   []Credential   `yaml:"credentials"`
 }
 
 // Toolchain is the languages, SDKs, and agent-harness CLIs baked into the
@@ -63,6 +64,14 @@ type Configuration struct {
 type GitIdentity struct {
 	Name  string `yaml:"name"`
 	Email string `yaml:"email"`
+}
+
+// Credential is a declared-but-not-yet-injected secret the Orca Host will use
+// on the owner's behalf. This increment only records the declaration; injection
+// into Host State is deferred to a future secrets increment.
+type Credential struct {
+	Name string `yaml:"name"`
+	Type string `yaml:"type"`
 }
 
 // ConfigurationPlan is the pure, provider-neutral set of operations the setup
@@ -107,6 +116,9 @@ func validate(m *Manifest) error {
 		return fmt.Errorf("unsupported host manifest version %q: supported version is %q", m.Version, SupportedVersion)
 	}
 	if err := validateToolchain(m.Toolchain); err != nil {
+		return err
+	}
+	if err := validateCredentials(m.Credentials); err != nil {
 		return err
 	}
 	if m.Configuration == nil {
@@ -155,18 +167,44 @@ func validateToolchain(t *Toolchain) error {
 	return nil
 }
 
+// normalizeRequiredStringMap trims each key and value, rejects empty names and
+// empty values, and returns the normalized map. section and noun name the
+// manifest location and entry kind in error messages; valueLabel names what the
+// value must provide (e.g. "pinned version" or "version").
+func normalizeRequiredStringMap(m map[string]string, section, noun, valueLabel string) (map[string]string, error) {
+	normalized := make(map[string]string, len(m))
+	for key, value := range m {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" {
+			return nil, fmt.Errorf(`host manifest %q contains a %s with an empty name`, section, noun)
+		}
+		if value == "" {
+			return nil, fmt.Errorf(`host manifest %q entry %q has no %s`, section, key, valueLabel)
+		}
+		normalized[key] = value
+	}
+	return normalized, nil
+}
+
+// normalizeStringList trims each element and rejects empty elements, returning
+// the normalized slice. section names the manifest location in error messages.
+func normalizeStringList(items []string, section string) ([]string, error) {
+	normalized := make([]string, 0, len(items))
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			return nil, fmt.Errorf(`host manifest %q contains an empty entry`, section)
+		}
+		normalized = append(normalized, item)
+	}
+	return normalized, nil
+}
+
 func validateLanguages(t *Toolchain) error {
-	normalized := make(map[string]string, len(t.Languages))
-	for lang, version := range t.Languages {
-		lang = strings.TrimSpace(lang)
-		version = strings.TrimSpace(version)
-		if lang == "" {
-			return errors.New(`host manifest "toolchain.languages" contains a language with an empty name`)
-		}
-		if version == "" {
-			return fmt.Errorf(`host manifest "toolchain.languages.%s" has no pinned version`, lang)
-		}
-		normalized[lang] = version
+	normalized, err := normalizeRequiredStringMap(t.Languages, "toolchain.languages", "language", "pinned version")
+	if err != nil {
+		return err
 	}
 	t.Languages = normalized
 	return nil
@@ -193,21 +231,13 @@ func validateAndroidSDK(a *AndroidSDK) error {
 	if a == nil {
 		return nil
 	}
-	platforms := make([]string, 0, len(a.Platforms))
-	for _, p := range a.Platforms {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return errors.New(`host manifest "toolchain.sdks.android.platforms" contains an empty platform`)
-		}
-		platforms = append(platforms, p)
+	platforms, err := normalizeStringList(a.Platforms, "toolchain.sdks.android.platforms")
+	if err != nil {
+		return err
 	}
-	buildTools := make([]string, 0, len(a.BuildTools))
-	for _, b := range a.BuildTools {
-		b = strings.TrimSpace(b)
-		if b == "" {
-			return errors.New(`host manifest "toolchain.sdks.android.build-tools" contains an empty build-tool`)
-		}
-		buildTools = append(buildTools, b)
+	buildTools, err := normalizeStringList(a.BuildTools, "toolchain.sdks.android.build-tools")
+	if err != nil {
+		return err
 	}
 	if len(platforms) == 0 && len(buildTools) == 0 {
 		return errors.New(`host manifest "toolchain.sdks.android" must declare at least one platform or build-tool`)
@@ -218,31 +248,17 @@ func validateAndroidSDK(a *AndroidSDK) error {
 }
 
 func validateHarnesses(t *Toolchain) error {
-	normalized := make(map[string]string, len(t.Harnesses))
-	for name, version := range t.Harnesses {
-		name = strings.TrimSpace(name)
-		version = strings.TrimSpace(version)
-		if name == "" {
-			return errors.New(`host manifest "toolchain.harnesses" contains a harness with an empty name`)
-		}
-		if !validHarnessName(name) {
+	normalized, err := normalizeRequiredStringMap(t.Harnesses, "toolchain.harnesses", "harness", "version")
+	if err != nil {
+		return err
+	}
+	for name := range normalized {
+		if _, ok := harnessPackages[name]; !ok {
 			return fmt.Errorf(`host manifest "toolchain.harnesses" contains unknown harness %q`, name)
 		}
-		if version == "" {
-			return fmt.Errorf(`host manifest "toolchain.harnesses.%s" has no version`, name)
-		}
-		normalized[name] = version
 	}
 	t.Harnesses = normalized
 	return nil
-}
-
-func validHarnessName(name string) bool {
-	switch name {
-	case "claude-code", "opencode":
-		return true
-	}
-	return false
 }
 
 func validateRun(run []string) error {
@@ -252,6 +268,35 @@ func validateRun(run []string) error {
 			return fmt.Errorf(`host manifest "toolchain.run" step %d is empty`, i)
 		}
 		run[i] = step
+	}
+	return nil
+}
+
+// validCredentialTypes is the set of credential types the Host Manifest schema
+// accepts in its deferred Credentials section.
+var validCredentialTypes = map[string]bool{
+	"pat":     true,
+	"api-key": true,
+	"login":   true,
+}
+
+// validateCredentials accepts and validates the declared Credentials section.
+// It records the declaration only: nothing is injected, matching the deferred
+// secrets design.
+func validateCredentials(creds []Credential) error {
+	for i := range creds {
+		c := &creds[i]
+		c.Name = strings.TrimSpace(c.Name)
+		c.Type = strings.TrimSpace(c.Type)
+		if c.Name == "" {
+			return fmt.Errorf(`host manifest "credentials" entry %d is missing required field "name"`, i)
+		}
+		if c.Type == "" {
+			return fmt.Errorf(`host manifest "credentials" entry %d is missing required field "type"`, i)
+		}
+		if !validCredentialTypes[c.Type] {
+			return fmt.Errorf(`host manifest "credentials" entry %q has unknown type %q`, c.Name, c.Type)
+		}
 	}
 	return nil
 }
@@ -307,16 +352,16 @@ func (p ConfigurationPlan) RenderScript() string {
 		lines = append(lines, "git config --global user.email "+shellQuote(p.GitIdentity.Email))
 	}
 	if p.Dotfiles != "" {
-		lines = append(lines, "git clone "+shellQuote(p.Dotfiles)+` "$HOME/.dotfiles"`)
+		lines = append(lines, `[ -d "$HOME/.dotfiles" ] || git clone `+shellQuote(p.Dotfiles)+` "$HOME/.dotfiles"`)
 	}
 	return strings.Join(lines, "\n")
 }
 
 // ToolchainPlan returns the pure image build steps that realize this
-// Manifest's Toolchain. Languages install via mise with pinned versions and
-// download verification; SDKs install via dedicated installers; harnesses
-// install via package managers; and run steps pass through verbatim. It is
-// empty when no toolchain sub-kinds are declared.
+// Manifest's Toolchain. Languages install via mise with pinned versions locked
+// to a lockfile; SDKs install via dedicated installers (Flutter verifies its
+// download checksum); harnesses install via package managers; and run steps
+// pass through verbatim. It is empty when no toolchain sub-kinds are declared.
 func (m Manifest) ToolchainPlan() ToolchainPlan {
 	if m.Toolchain == nil {
 		return ToolchainPlan{}
@@ -333,8 +378,9 @@ func (m Manifest) ToolchainPlan() ToolchainPlan {
 		for _, lang := range langs {
 			steps = append(steps, "mise install "+lang+"@"+m.Toolchain.Languages[lang])
 		}
-		// Record exact versions and checksums, then re-install from the lockfile so
-		// downloads are verified rather than silently drifting.
+		// Pin the resolved versions into a lockfile, then re-install from the
+		// lockfile so a rebuild reproduces the same versions rather than
+		// silently drifting. (mise pins versions; it does not verify checksums.)
 		steps = append(steps, "mise lock", "mise install --locked")
 	}
 
@@ -365,26 +411,38 @@ func (m Manifest) ToolchainPlan() ToolchainPlan {
 	return ToolchainPlan{Steps: steps}
 }
 
-// harnessPackages maps a declared harness name to its package-manager install
-// target.
+// harnessPackages is the single source of truth for harness names: it maps each
+// accepted harness name to its npm install target, and its keys are exactly the
+// names the manifest schema accepts.
 var harnessPackages = map[string]string{
 	"claude-code": "@anthropic-ai/claude-code",
 	"opencode":    "opencode-ai",
 }
 
 // renderFlutterInstall returns the dedicated-installer step that downloads and
-// extracts the pinned Flutter release and links the flutter binary.
+// verifies the pinned Flutter release, extracts it, and links the flutter
+// binary. Flutter's GCS release bucket publishes a .sha256sum next to each
+// archive, so the download is verified before extraction.
 func renderFlutterInstall(version string) string {
 	archive := "flutter_linux_" + version + "-stable.tar.xz"
 	url := "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/" + archive
-	return "curl -fsSL " + shellQuote(url) + " -o /tmp/flutter.tar.xz" +
-		" && tar -xJf /tmp/flutter.tar.xz -C /opt" +
-		" && rm -f /tmp/flutter.tar.xz" +
+	return "curl -fsSL " + shellQuote(url) + " -o /tmp/" + archive +
+		" && curl -fsSL " + shellQuote(url+".sha256sum") + " -o /tmp/" + archive + ".sha256sum" +
+		" && (cd /tmp && sha256sum -c " + archive + ".sha256sum)" +
+		" && tar -xJf /tmp/" + archive + " -C /opt" +
+		" && rm -f /tmp/" + archive + " /tmp/" + archive + ".sha256sum" +
 		" && ln -sf /opt/flutter/bin/flutter /usr/local/bin/flutter"
 }
 
+// Android command-line tools install target and SDK root.
+const (
+	androidCommandLineToolsURL = "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+	androidSDKRoot             = "/opt/android-sdk"
+)
+
 // renderAndroidSDKInstall returns the dedicated-installer step that installs the
-// pinned Android platforms and build-tools via sdkmanager.
+// Android command-line tools (which provide sdkmanager), accepts the SDK
+// licenses, and then installs the pinned platforms and build-tools.
 func renderAndroidSDKInstall(a *AndroidSDK) string {
 	if a == nil || (len(a.Platforms) == 0 && len(a.BuildTools) == 0) {
 		return ""
@@ -400,7 +458,15 @@ func renderAndroidSDKInstall(a *AndroidSDK) string {
 	for i, p := range pkgs {
 		quoted[i] = shellQuote(p)
 	}
-	return "sdkmanager --install " + strings.Join(quoted, " ")
+	sdkmanager := androidSDKRoot + "/cmdline-tools/latest/bin/sdkmanager"
+	return "apt-get update && apt-get install -y --no-install-recommends unzip default-jre-headless" +
+		" && mkdir -p " + androidSDKRoot + "/cmdline-tools" +
+		" && curl -fsSL " + shellQuote(androidCommandLineToolsURL) + " -o /tmp/cmdline-tools.zip" +
+		" && unzip -q /tmp/cmdline-tools.zip -d " + androidSDKRoot + "/cmdline-tools" +
+		" && mv " + androidSDKRoot + "/cmdline-tools/cmdline-tools " + androidSDKRoot + "/cmdline-tools/latest" +
+		" && rm -f /tmp/cmdline-tools.zip" +
+		" && yes | " + sdkmanager + " --sdk_root=" + androidSDKRoot + " --licenses" +
+		" && " + sdkmanager + " --sdk_root=" + androidSDKRoot + " --install " + strings.Join(quoted, " ")
 }
 
 // renderHarnessInstall returns the package-manager install step for a declared

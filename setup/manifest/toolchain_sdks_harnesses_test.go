@@ -316,9 +316,11 @@ toolchain:
 	}
 
 	got := m.ToolchainPlan().RenderScript()
-	want := "curl -fsSL 'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.44.2-stable.tar.xz' -o /tmp/flutter.tar.xz" +
-		" && tar -xJf /tmp/flutter.tar.xz -C /opt" +
-		" && rm -f /tmp/flutter.tar.xz" +
+	want := "curl -fsSL 'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.44.2-stable.tar.xz' -o /tmp/flutter_linux_3.44.2-stable.tar.xz" +
+		" && curl -fsSL 'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.44.2-stable.tar.xz.sha256sum' -o /tmp/flutter_linux_3.44.2-stable.tar.xz.sha256sum" +
+		" && (cd /tmp && sha256sum -c flutter_linux_3.44.2-stable.tar.xz.sha256sum)" +
+		" && tar -xJf /tmp/flutter_linux_3.44.2-stable.tar.xz -C /opt" +
+		" && rm -f /tmp/flutter_linux_3.44.2-stable.tar.xz /tmp/flutter_linux_3.44.2-stable.tar.xz.sha256sum" +
 		" && ln -sf /opt/flutter/bin/flutter /usr/local/bin/flutter"
 	if got != want {
 		t.Fatalf("ToolchainPlan().RenderScript() = %q, want %q", got, want)
@@ -340,7 +342,14 @@ toolchain:
 	}
 
 	got := m.ToolchainPlan().RenderScript()
-	want := "sdkmanager --install 'platforms;android-35' 'platforms;android-34' 'build-tools;35.0.0'"
+	want := "apt-get update && apt-get install -y --no-install-recommends unzip default-jre-headless" +
+		" && mkdir -p /opt/android-sdk/cmdline-tools" +
+		" && curl -fsSL 'https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip' -o /tmp/cmdline-tools.zip" +
+		" && unzip -q /tmp/cmdline-tools.zip -d /opt/android-sdk/cmdline-tools" +
+		" && mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest" +
+		" && rm -f /tmp/cmdline-tools.zip" +
+		" && yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk --licenses" +
+		" && /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk --install 'platforms;android-35' 'platforms;android-34' 'build-tools;35.0.0'"
 	if got != want {
 		t.Fatalf("ToolchainPlan().RenderScript() = %q, want %q", got, want)
 	}
@@ -414,8 +423,8 @@ toolchain:
 	want := "mise install go@1.27.1\n" +
 		"mise lock\n" +
 		"mise install --locked\n" +
-		"curl -fsSL 'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.44.2-stable.tar.xz' -o /tmp/flutter.tar.xz && tar -xJf /tmp/flutter.tar.xz -C /opt && rm -f /tmp/flutter.tar.xz && ln -sf /opt/flutter/bin/flutter /usr/local/bin/flutter\n" +
-		"sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'\n" +
+		"curl -fsSL 'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.44.2-stable.tar.xz' -o /tmp/flutter_linux_3.44.2-stable.tar.xz && curl -fsSL 'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.44.2-stable.tar.xz.sha256sum' -o /tmp/flutter_linux_3.44.2-stable.tar.xz.sha256sum && (cd /tmp && sha256sum -c flutter_linux_3.44.2-stable.tar.xz.sha256sum) && tar -xJf /tmp/flutter_linux_3.44.2-stable.tar.xz -C /opt && rm -f /tmp/flutter_linux_3.44.2-stable.tar.xz /tmp/flutter_linux_3.44.2-stable.tar.xz.sha256sum && ln -sf /opt/flutter/bin/flutter /usr/local/bin/flutter\n" +
+		"apt-get update && apt-get install -y --no-install-recommends unzip default-jre-headless && mkdir -p /opt/android-sdk/cmdline-tools && curl -fsSL 'https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip' -o /tmp/cmdline-tools.zip && unzip -q /tmp/cmdline-tools.zip -d /opt/android-sdk/cmdline-tools && mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest && rm -f /tmp/cmdline-tools.zip && yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk --licenses && /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk --install 'platforms;android-35' 'build-tools;35.0.0'\n" +
 		"npm install -g --no-audit --no-fund @anthropic-ai/claude-code@latest\n" +
 		"npm install -g --no-audit --no-fund opencode-ai@latest\n" +
 		"curl -fsSL https://example.invalid/install | sh"

@@ -27,13 +27,6 @@ RUN apt-get update \
         tini \
     && rm -rf /var/lib/apt/lists/*
 
-# Install configurable agent CLIs globally.
-ARG AGENT_CLI_PACKAGES="@anthropic-ai/claude-code"
-RUN if [ -n "${AGENT_CLI_PACKAGES}" ]; then \
-        npm install -g --no-audit --no-fund ${AGENT_CLI_PACKAGES} \
-        && npm cache clean --force; \
-    fi
-
 # Install pinned headless Orca server archive and verify SHA256 checksum.
 RUN curl -fsSL "${ORCA_SERVER_URL}" -o /tmp/orca-server.tar.gz \
     && echo "${ORCA_SERVER_SHA256}  /tmp/orca-server.tar.gz" | sha256sum -c - \
