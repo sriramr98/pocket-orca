@@ -1,0 +1,15 @@
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "4gb"
+
+[[mounts]]
+  source = "orca_data"
+  destination = "/data"
+
+[[restart]]
+  policy = "on-failure"

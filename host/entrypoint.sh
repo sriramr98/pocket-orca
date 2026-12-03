@@ -33,6 +33,12 @@ configure_host_state() {
     "$ORCA_USER_DATA_ROOT" \
     "${HOME}/.orca" \
     "${HOME}/orca/workspaces"
+
+  host_env_file="${HOME}/.config/orca-host/env"
+  if [ -f "$host_env_file" ]; then
+    # shellcheck disable=SC1090
+    . "$host_env_file"
+  fi
 }
 
 is_valid_machine_id() {
