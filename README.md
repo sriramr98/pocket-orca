@@ -4,16 +4,17 @@ Hosted Orca lets one user run persistent coding agents and **Orca Workspaces** o
 
 ## Architecture
 
-1. **Orca Host (`host/`):** Runs the headless Orca server (`orca-ide serve --supervise --no-pairing`) inside a Debian container on Fly.io (`sin`) with a Fly Volume mounted at `/data` for **Host State** (`$HOME`, repositories, **Orca Workspaces**, agent state, and `/etc/machine-id`). It has zero public IP addresses and runs a private 6PN helper (`orca-host-helper` on port `7070`) for **Orca Relay** status and **Orca Pairing**.
-2. **Lifecycle Controller (`controller/`):** A scale-to-zero Go HTTP service on Fly.io (`sin`) behind a provider-neutral **Host Provider** interface. It holds a 20-year deploy token scoped only to the **Orca Host** Fly App and exposes `POST /pair`, `GET /status`, `POST /wake`, `POST /stop`, `GET /snapshots`, `POST /snapshots`, `POST /replace`, `DELETE /replace/old`, `GET /host/relay`, and `POST /host/pair`.
+1. **Orca Host (`host/`):** Runs the headless Orca server (`orca-ide serve --supervise --no-pairing`) inside a Debian container on Fly.io (`sin`) with a Fly Volume mounted at `/data`, or inside Docker on an `x86_64` AWS EC2 instance with an encrypted EBS volume mounted at `/data`. The **Orca Host** holds **Host State** (`$HOME`, repositories, **Orca Workspaces**, agent state, and `/etc/machine-id`) and accepts zero inbound public connections. On Fly.io, a private 6PN helper (`orca-host-helper` on port `7070`) serves **Orca Relay** status and **Orca Pairing**; on AWS, AWS SSM handles these calls.
+2. **Lifecycle Controller (`controller/`):** A scale-to-zero Go HTTP service behind a provider-neutral **Host Provider** interface (Fly.io Machines or AWS Lambda Function URL + DynamoDB + EC2). It exposes `POST /pair`, `GET /status`, `POST /wake`, `POST /stop`, `GET /snapshots`, `POST /snapshots`, `POST /replace`, `DELETE /replace/old`, `GET /host/relay`, and `POST /host/pair`.
 3. **Lifecycle App (`app/`):** A Flutter mobile app that pairs with the **Lifecycle Controller**, shows **Orca Host** status, runs **Wake**, **Stop**, and two-step **Host Replacement**, checks **Orca Relay** status, and creates **Orca Pairing** links for **Orca Mobile**.
-4. **Host CLI (`cli/`):** The `orca-host` CLI reads a **Host Manifest** (`host.yaml`), deploys pre-built **Lifecycle Controller** and **Orca Host** images (layering `Toolchain` steps on top only when declared), saves **Installation** settings under `~/.config/hosted-orca/config.json`, prints the **Controller Pairing** QR code and `orca-lifecycle://` link, and manages `status`, `wake`, `stop`, `pair`, `ssh`, `list`, `use`, and `destroy`.
+4. **Host CLI (`cli/`):** The `orca-host` CLI reads a **Host Manifest** (`host.yaml`), deploys the **Lifecycle Controller** and **Orca Host** to Fly.io or AWS, saves **Installation** settings under `~/.config/hosted-orca/config.json`, prints the **Controller Pairing** QR code and `orca-lifecycle://` link, and manages `status`, `wake`, `stop`, `pair`, `ssh`, `list`, `use`, and `destroy`.
 
 ## Prerequisites
 
-- [flyctl](https://fly.io/docs/flyctl/install/) installed and signed in (`fly auth login`)
 - Go `1.27+`
 - Flutter SDK (for installing the **Lifecycle App** over USB debugging)
+- For Fly.io: [flyctl](https://fly.io/docs/flyctl/install/) installed and signed in (`fly auth login`)
+- For AWS: configured AWS credentials (`aws configure` or standard AWS environment variables), plus `aws` CLI and Session Manager plugin for interactive `orca-host ssh` (non-interactive `orca-host ssh <command>` uses AWS SSM directly)
 
 ## Host Manifest
 
@@ -57,7 +58,7 @@ credentials:            # local secret files synced during deploy
 
 ## Quick Start
 
-### 1. Deploy to Fly.io
+### 1. Deploy to Fly.io or AWS
 
 Run `orca-host` from `cli/` (or install it with `make install-cli`):
 
@@ -66,6 +67,15 @@ cd cli
 go run . init
 go run . deploy
 ```
+
+To deploy to AWS instead of Fly.io:
+
+```sh
+go run . deploy --provider aws --region ap-south-1 --instance-type t3.medium
+```
+
+- On AWS, the **Lifecycle Controller** deploys as an `arm64` Lambda function with a public Function URL and a DynamoDB state table (`<name>-controller-state`). The **Orca Host** runs on an `x86_64` EC2 instance with an encrypted `gp3` EBS volume (20 GB by default) and zero open inbound ports. When you **Stop** the **Orca Host**, EC2 compute charges stop and only EBS storage remains.
+- On AWS, `orca-host ssh "<command>"` runs inside the `orca-host` container over AWS SSM. Interactive `orca-host ssh` opens an interactive SSM session (`aws ssm start-session`).
 
 - `init` asks only for the mandatory setup items: agent harnesses (`claude-code`, `opencode`), optional local secret files under `~/.config/hosted-orca/secrets/`, and Git identity (`user.name`, `user.email`), then writes `host.yaml` with commented examples for adding languages or SDKs manually (pass `--yes` to write defaults non-interactively; see [examples/host.yaml](./examples/host.yaml) for a full sample).
 - `deploy` reads `./host.yaml`, matches it to its **Installation** automatically (or creates a new **Installation** named `orca-<6-hex>` if unbound), derives `<name>-controller` and `<name>-host`, and saves the **Installation** to `~/.config/hosted-orca/config.json`. Commands run in a folder with no `host.yaml` fall back to the active `current` **Installation**.
@@ -119,5 +129,5 @@ You can also run each suite directly:
 
 - [GLOSSARY.md](./GLOSSARY.md) — Canonical domain terms.
 - [docs/host-manifest.md](./docs/host-manifest.md) — Complete `host.yaml` property reference.
-- [docs/adr/](./docs/adr/) — Architecture decisions (`0001`–`0007`).
+- [docs/adr/](./docs/adr/) — Architecture decisions (`0001`–`0008`).
 - [docs/research/](./docs/research/) — Verified platform research (Fly.io, Orca Linux, Flutter, GitHub).

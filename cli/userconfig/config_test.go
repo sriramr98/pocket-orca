@@ -175,3 +175,53 @@ func TestFindByManifestPathAndResolveForManifest(t *testing.T) {
 		t.Fatalf("ResolveForManifest fallback = (%+v, %v), want proj-b", resolved, err)
 	}
 }
+
+func TestEffectiveProviderDefaultAndAWSFieldsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	legacy := Installation{Name: "legacy-fly"}
+	if got := legacy.EffectiveProvider(); got != "fly" {
+		t.Fatalf("EffectiveProvider on empty Provider = %q, want fly", got)
+	}
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := Config{}
+	cfg.Put(Installation{
+		Name:                "orca-aws",
+		Provider:            "AWS",
+		ControllerApp:       "orca-aws-controller",
+		ControllerURL:       "https://example.lambda-url.ap-south-1.on.aws",
+		HostApp:             "orca-aws-host",
+		Region:              "ap-south-1",
+		HostVolumeSizeGB:    20,
+		HostID:              "i-12345",
+		HostVolumeID:        "vol-12345",
+		AWSAccountID:        "123456789012",
+		AWSLambdaFunction:   "orca-aws-controller",
+		AWSDynamoTable:      "orca-aws-controller-state",
+		AWSLaunchTemplateID: "lt-12345",
+		AWSSecurityGroupID:  "sg-12345",
+		AWSInstanceType:     "t3.medium",
+		AWSControllerRole:   "orca-aws-controller-role",
+		AWSHostRole:         "orca-aws-host-role",
+		AWSHostProfile:      "orca-aws-host-profile",
+	})
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	inst, err := reloaded.Resolve("orca-aws")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if inst.EffectiveProvider() != "aws" {
+		t.Fatalf("EffectiveProvider = %q, want aws", inst.EffectiveProvider())
+	}
+	if inst.HostID != "i-12345" || inst.HostVolumeID != "vol-12345" || inst.AWSLaunchTemplateID != "lt-12345" || inst.AWSHostProfile != "orca-aws-host-profile" {
+		t.Fatalf("unexpected AWS installation round-trip: %+v", inst)
+	}
+}

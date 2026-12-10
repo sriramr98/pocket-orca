@@ -11,7 +11,7 @@ import (
 	"github.com/hosted-orca/controller/store"
 )
 
-func handlePair(st *store.Store) http.HandlerFunc {
+func handlePair(st store.StateStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, errorResponse{Error: "method not allowed"})

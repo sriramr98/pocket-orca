@@ -250,3 +250,25 @@ func TestNewControllerHandlerHonorsVolumeSizeGB(t *testing.T) {
 		t.Fatalf("expected fallback volume size 5 GB from ORCA_VOLUME_SIZE_GB, got %d", createVolumeSizeGB)
 	}
 }
+
+func TestNewControllerHandlerRejectsUnknownHostProviderAndRequiresAWSTable(t *testing.T) {
+	t.Parallel()
+
+	if _, err := newControllerHandler(func(key string) string {
+		if key == "HOST_PROVIDER" {
+			return "gcp"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("expected error for unsupported HOST_PROVIDER")
+	}
+
+	if _, err := newControllerHandler(func(key string) string {
+		if key == "HOST_PROVIDER" {
+			return "aws"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("expected error when HOST_PROVIDER=aws and AWS_DYNAMODB_TABLE is missing")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hosted-orca/cli/awsinstaller"
 	"github.com/hosted-orca/cli/installer"
 	"github.com/hosted-orca/cli/userconfig"
 	"github.com/spf13/cobra"
@@ -18,15 +19,16 @@ import (
 var version = "dev"
 
 type cliDeps struct {
-	getenv       func(string) string
-	stdin        io.Reader
-	stdout       io.Writer
-	stderr       io.Writer
-	runner       installer.CommandRunner
-	newFlyClient func(token string) installer.FlyClient
-	configPath   string
-	homeDir      string
-	workDir      string
+	getenv        func(string) string
+	stdin         io.Reader
+	stdout        io.Writer
+	stderr        io.Writer
+	runner        installer.CommandRunner
+	newFlyClient  func(token string) installer.FlyClient
+	newAWSClients func(ctx context.Context, region string) (awsinstaller.Clients, error)
+	configPath    string
+	homeDir       string
+	workDir       string
 }
 
 func main() {
@@ -60,7 +62,7 @@ func runCLI(ctx context.Context, args []string, deps cliDeps) error {
 func newRootCmd(deps cliDeps) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "orca-host",
-		Short:         "Manage Hosted Orca Installations on Fly.io",
+		Short:         "Manage Hosted Orca Installations",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -142,4 +144,11 @@ func completeInstallationNames(deps cliDeps) func(*cobra.Command, []string, stri
 
 func registerNameFlagCompletion(cmd *cobra.Command, deps cliDeps) {
 	_ = cmd.RegisterFlagCompletionFunc("name", completeInstallationNames(deps))
+}
+
+func buildAWSClients(ctx context.Context, region string, deps cliDeps) (awsinstaller.Clients, error) {
+	if deps.newAWSClients != nil {
+		return deps.newAWSClients(ctx, region)
+	}
+	return awsinstaller.NewAWSClients(ctx, region)
 }

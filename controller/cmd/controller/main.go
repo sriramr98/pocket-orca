@@ -2,6 +2,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	awsctrl "github.com/hosted-orca/controller/aws"
 	"github.com/hosted-orca/controller/fly"
 	"github.com/hosted-orca/controller/hosthelper"
 	"github.com/hosted-orca/controller/server"
@@ -39,6 +42,14 @@ func main() {
 }
 
 func newControllerHandler(getenv func(string) string) (http.Handler, error) {
+	switch providerKind := strings.ToLower(strings.TrimSpace(getenv("HOST_PROVIDER"))); providerKind {
+	case "", "fly":
+	case "aws":
+		return awsctrl.NewControllerHandler(context.Background(), getenv)
+	default:
+		return nil, fmt.Errorf("unsupported HOST_PROVIDER %q", providerKind)
+	}
+
 	dataDir := getenv("CONTROLLER_DATA_DIR")
 	if dataDir == "" {
 		dataDir = "./data"

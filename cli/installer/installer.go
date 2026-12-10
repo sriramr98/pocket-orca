@@ -55,6 +55,7 @@ type CommandSpec struct {
 	Name        string
 	Args        []string
 	Dir         string
+	Env         []string
 	Stdin       io.Reader
 	Stdout      io.Writer
 	Stderr      io.Writer
@@ -74,6 +75,9 @@ func (ExecRunner) Run(ctx context.Context, spec CommandSpec) (string, string, er
 	cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
 	if spec.Dir != "" {
 		cmd.Dir = spec.Dir
+	}
+	if len(spec.Env) > 0 {
+		cmd.Env = append(os.Environ(), spec.Env...)
 	}
 	cmd.Stdin = spec.Stdin
 

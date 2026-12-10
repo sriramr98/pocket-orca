@@ -26,7 +26,7 @@ type Config struct {
 	Region     string
 	Provider   hostprovider.HostProvider
 	HostHelper HelperClient
-	Store      *store.Store
+	Store      store.StateStore
 	AuthToken  string
 }
 

@@ -17,7 +17,7 @@ class ConnectionChainCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final controllerText = controllerUrl?.toString() ?? 'Paired';
-    final hostLabel = status.hostApp ?? 'Fly Machine';
+    final hostLabel = status.hostApp ?? 'Orca Host';
     final regionLabel = status.region ?? '-';
     final machineLabel = status.hostId ?? '-';
     final relayLabel = relaySignedIn == true

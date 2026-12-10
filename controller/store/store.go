@@ -22,15 +22,31 @@ const stateFileName = "controller-state.json"
 // ErrInvalidPairingSecret reports a missing, incorrect, or already-used pairing secret.
 var ErrInvalidPairingSecret = errors.New("invalid pairing secret")
 
-type pendingReplacedHost struct {
+// StateStore persists Controller Pairing hashes and Orca Host identifiers.
+type StateStore interface {
+	SeedHostMetadata(hostID, volumeID string) error
+	SeedPairingSecret(secret string) error
+	SeedPairingSecretHash(secretHash string) error
+	HostMetadata() (hostID string, volumeID string)
+	RecordHostReplacement(next, prev hostprovider.HostRef) error
+	PendingReplacement() (hostID string, volumeID string, hasPending bool)
+	ClearPendingReplacement() error
+	ExchangePairingSecret(secret string) (string, error)
+	ValidateSessionToken(token string) bool
+}
+
+// PendingReplacedHost holds the resource identifiers of a previous Orca Host
+// waiting for explicit deletion confirmation.
+type PendingReplacedHost struct {
 	HostID   string `json:"host_id,omitempty"`
 	VolumeID string `json:"volume_id,omitempty"`
 }
 
-type persistedState struct {
+// PersistedState holds serialized Controller Pairing and Orca Host state.
+type PersistedState struct {
 	HostID                  string               `json:"host_id,omitempty"`
 	VolumeID                string               `json:"volume_id,omitempty"`
-	PendingReplacedHost     *pendingReplacedHost `json:"pending_replaced_host,omitempty"`
+	PendingReplacedHost     *PendingReplacedHost `json:"pending_replaced_host,omitempty"`
 	PairingSecretHash       string               `json:"pairing_secret_hash,omitempty"`
 	SeededPairingSecretHash string               `json:"seeded_pairing_secret_hash,omitempty"`
 	SessionTokenHash        string               `json:"session_token_hash,omitempty"`
@@ -40,8 +56,10 @@ type persistedState struct {
 type Store struct {
 	mu    sync.Mutex
 	path  string
-	state persistedState
+	state PersistedState
 }
+
+var _ StateStore = (*Store)(nil)
 
 // Open loads or creates persistent controller state inside dataDir.
 func Open(dataDir string) (*Store, error) {
@@ -79,7 +97,7 @@ func (s *Store) SetPairingSecret(secret string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.state.PairingSecretHash = hashSecret(secret)
+	s.state.PairingSecretHash = HashSecret(secret)
 	return s.saveLocked()
 }
 
@@ -88,7 +106,7 @@ func (s *Store) SeedPairingSecret(secret string) error {
 	if secret == "" {
 		return nil
 	}
-	return s.SeedPairingSecretHash(hashSecret(secret))
+	return s.SeedPairingSecretHash(HashSecret(secret))
 }
 
 // SeedPairingSecretHash activates a pre-hashed pairing secret once if it differs
@@ -148,7 +166,7 @@ func (s *Store) RecordHostReplacement(next, prev hostprovider.HostRef) error {
 	s.state.HostID = next.HostID
 	s.state.VolumeID = next.VolumeID
 	if prev.HostID != "" || prev.VolumeID != "" {
-		s.state.PendingReplacedHost = &pendingReplacedHost{
+		s.state.PendingReplacedHost = &PendingReplacedHost{
 			HostID:   prev.HostID,
 			VolumeID: prev.VolumeID,
 		}
@@ -194,17 +212,17 @@ func (s *Store) ExchangePairingSecret(secret string) (string, error) {
 	if secret == "" || s.state.PairingSecretHash == "" {
 		return "", ErrInvalidPairingSecret
 	}
-	if !constantTimeHashMatch(hashSecret(secret), s.state.PairingSecretHash) {
+	if !ConstantTimeHashMatch(HashSecret(secret), s.state.PairingSecretHash) {
 		return "", ErrInvalidPairingSecret
 	}
 
-	token, err := generateToken()
+	token, err := GenerateToken()
 	if err != nil {
 		return "", fmt.Errorf("generate session token: %w", err)
 	}
 
 	s.state.PairingSecretHash = ""
-	s.state.SessionTokenHash = hashSecret(token)
+	s.state.SessionTokenHash = HashSecret(token)
 	if err := s.saveLocked(); err != nil {
 		return "", err
 	}
@@ -222,7 +240,7 @@ func (s *Store) ValidateSessionToken(token string) bool {
 	if s.state.SessionTokenHash == "" {
 		return false
 	}
-	return constantTimeHashMatch(hashSecret(token), s.state.SessionTokenHash)
+	return ConstantTimeHashMatch(HashSecret(token), s.state.SessionTokenHash)
 }
 
 func (s *Store) saveLocked() error {
@@ -267,19 +285,22 @@ func (s *Store) saveLocked() error {
 	return nil
 }
 
-func hashSecret(value string) string {
+// HashSecret returns the lowercase SHA-256 hex digest of value.
+func HashSecret(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
 
-func constantTimeHashMatch(a, b string) bool {
+// ConstantTimeHashMatch reports whether two non-empty hash strings match in constant time.
+func ConstantTimeHashMatch(a, b string) bool {
 	if len(a) != len(b) || len(a) == 0 {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-func generateToken() (string, error) {
+// GenerateToken returns a random URL-safe bearer session token.
+func GenerateToken() (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err

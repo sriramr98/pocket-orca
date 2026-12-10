@@ -13,16 +13,37 @@ import (
 	"strings"
 )
 
-// Installation holds the saved Fly.io and manifest settings for one Hosted Orca Installation.
+// Installation holds the saved provider and manifest settings for one Hosted Orca Installation.
 type Installation struct {
-	Name             string `json:"name"`
-	ControllerApp    string `json:"controller_app"`
-	ControllerURL    string `json:"controller_url,omitempty"`
-	HostApp          string `json:"host_app"`
-	OrgSlug          string `json:"org"`
-	Region           string `json:"region"`
-	HostVolumeSizeGB int    `json:"host_volume_gb"`
-	ManifestPath     string `json:"manifest_path,omitempty"`
+	Name                string `json:"name"`
+	Provider            string `json:"provider,omitempty"`
+	ControllerApp       string `json:"controller_app"`
+	ControllerURL       string `json:"controller_url,omitempty"`
+	HostApp             string `json:"host_app"`
+	OrgSlug             string `json:"org,omitempty"`
+	Region              string `json:"region"`
+	HostVolumeSizeGB    int    `json:"host_volume_gb"`
+	ManifestPath        string `json:"manifest_path,omitempty"`
+	HostID              string `json:"host_id,omitempty"`
+	HostVolumeID        string `json:"host_volume_id,omitempty"`
+	AWSAccountID        string `json:"aws_account_id,omitempty"`
+	AWSLambdaFunction   string `json:"aws_lambda_function,omitempty"`
+	AWSDynamoTable      string `json:"aws_dynamodb_table,omitempty"`
+	AWSLaunchTemplateID string `json:"aws_launch_template_id,omitempty"`
+	AWSSecurityGroupID  string `json:"aws_security_group_id,omitempty"`
+	AWSInstanceType     string `json:"aws_instance_type,omitempty"`
+	AWSControllerRole   string `json:"aws_controller_role,omitempty"`
+	AWSHostRole         string `json:"aws_host_role,omitempty"`
+	AWSHostProfile      string `json:"aws_host_profile,omitempty"`
+}
+
+// EffectiveProvider returns the normalized Host Provider name ("fly" by default).
+func (i Installation) EffectiveProvider() string {
+	trimmed := strings.ToLower(strings.TrimSpace(i.Provider))
+	if trimmed == "" {
+		return "fly"
+	}
+	return trimmed
 }
 
 // Config stores all known Installations and the active default Installation name.
