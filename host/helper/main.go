@@ -106,23 +106,36 @@ func withBearer(expectedSum [32]byte, next http.HandlerFunc) http.HandlerFunc {
 }
 
 func extractPairingURL(raw string) string {
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &parsed); err != nil {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return ""
 	}
-	if url := findPairingURL(parsed); url != "" {
-		return url
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		start := strings.IndexByte(trimmed, '{')
+		end := strings.LastIndexByte(trimmed, '}')
+		if start >= 0 && end > start {
+			if subErr := json.Unmarshal([]byte(trimmed[start:end+1]), &parsed); subErr != nil {
+				return ""
+			}
+		} else {
+			return ""
+		}
 	}
-	if nested, ok := parsed["result"].(map[string]any); ok {
-		return findPairingURL(nested)
-	}
-	return ""
+	return findPairingURL(parsed)
 }
 
 func findPairingURL(m map[string]any) string {
-	for _, key := range []string{"pairingUrl", "pairing_url", "url"} {
+	for _, key := range []string{"pairingUrl", "pairing_url", "url", "deepLink", "link"} {
 		if val, ok := m[key].(string); ok && strings.TrimSpace(val) != "" {
 			return strings.TrimSpace(val)
+		}
+	}
+	for _, nestedKey := range []string{"result", "data"} {
+		if nested, ok := m[nestedKey].(map[string]any); ok {
+			if found := findPairingURL(nested); found != "" {
+				return found
+			}
 		}
 	}
 	return ""

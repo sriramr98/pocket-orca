@@ -7,7 +7,7 @@ Hosted Orca lets one user run persistent coding agents and **Orca Workspaces** o
 1. **Orca Host (`host/`):** Runs the headless Orca server (`orca-ide serve --supervise --no-pairing`) inside a Debian container on Fly.io (`sin`) with a Fly Volume mounted at `/data` for **Host State** (`$HOME`, repositories, **Orca Workspaces**, agent state, and `/etc/machine-id`). It has zero public IP addresses and runs a private 6PN helper (`orca-host-helper` on port `7070`) for **Orca Relay** status and **Orca Pairing**.
 2. **Lifecycle Controller (`controller/`):** A scale-to-zero Go HTTP service on Fly.io (`sin`) behind a provider-neutral **Host Provider** interface. It holds a 20-year deploy token scoped only to the **Orca Host** Fly App and exposes `POST /pair`, `GET /status`, `POST /wake`, `POST /stop`, `GET /snapshots`, `POST /snapshots`, `POST /replace`, `DELETE /replace/old`, `GET /host/relay`, and `POST /host/pair`.
 3. **Lifecycle App (`app/`):** A Flutter mobile app that pairs with the **Lifecycle Controller**, shows **Orca Host** status, runs **Wake**, **Stop**, and two-step **Host Replacement**, checks **Orca Relay** status, and creates **Orca Pairing** links for **Orca Mobile**.
-4. **Setup CLI (`setup/`):** A Go tool that reads a **Host Manifest**, bakes its **Toolchain** into the **Orca Host** image, creates both Fly Apps on the same isolated 6PN network, creates both Fly Volumes, sets secrets, deploys both containers, applies **Configuration** to **Host State**, prints the **Controller Pairing** QR code, and guides **Orca Relay** sign-in and GitHub PAT setup.
+4. **Host CLI (`cli/`):** The `orca-host` CLI reads a **Host Manifest** (`host.yaml`), deploys pre-built **Lifecycle Controller** and **Orca Host** images (layering `Toolchain` steps on top only when declared), saves **Installation** settings under `~/.config/hosted-orca/config.json`, prints the **Controller Pairing** QR code and `orca-lifecycle://` link, and manages `status`, `wake`, `stop`, `pair`, `ssh`, `list`, `use`, and `destroy`.
 
 ## Prerequisites
 
@@ -17,7 +17,7 @@ Hosted Orca lets one user run persistent coding agents and **Orca Workspaces** o
 
 ## Host Manifest
 
-The **Host Manifest** (`host.yaml`) declares everything your **Orca Host** needs: the **Toolchain** baked into its image, the **Configuration** applied to **Host State**, and the **Credentials** it will use (declared but not yet injected). Pass it to setup with `--manifest`:
+The **Host Manifest** (`host.yaml`) declares the **Toolchain** baked into the **Orca Host** image, the non-secret **Configuration** applied to **Host State**, and the local **Credentials** synced to Fly secrets during `deploy`. See [docs/host-manifest.md](./docs/host-manifest.md) for the full schema and examples.
 
 ```yaml
 version: "1"
@@ -43,38 +43,39 @@ configuration:
     email: "you@example.com"
   dotfiles: "https://github.com/you/dotfiles"
 
-credentials:            # declared only — injection is deferred
+credentials:            # local secret files synced during deploy
   - name: "GH_TOKEN"
     type: "pat"
+    path: "~/.config/hosted-orca/secrets/gh-token"
 ```
 
 - `version` must be `"1"`.
 - `toolchain.languages` and `toolchain.sdks` require pinned versions (no bare `latest`).
 - `toolchain.harnesses` accepts `claude-code` and `opencode` with a version or `latest`; `toolchain.run` is an escape hatch for anything else.
 - `configuration` is non-secret: the git identity is applied to **Host State**, and `dotfiles` (an `http(s)` URL) is cloned to `$HOME/.dotfiles`.
-- `credentials` are declared only; automatic injection is deferred (the `--github-pat` flag still handles the GitHub PAT today).
+- `credentials` lists secret env var names, types (`pat`, `api-key`, `login`), and optional local `path` values (for example `~/.config/hosted-orca/secrets/gh-token`). During `deploy`, `orca-host` reads each file and syncs it to Fly secrets and **Host State** without storing secret values in `host.yaml`.
 
 ## Quick Start
 
 ### 1. Deploy to Fly.io
 
-Run the setup tool from `setup/`:
+Run `orca-host` from `cli/` (or install it with `make install-cli`):
 
 ```sh
-cd setup
-go run ./cmd/setup \
-  --controller-app <controller-app-name> \
-  --host-app <host-app-name> \
-  --org personal \
-  --region sin \
-  --manifest host.yaml
+cd cli
+go run . init
+go run . deploy
 ```
 
-> On the Fly.io Free plan (5 GB maximum volume size), add `--host-volume-gb 5`.
+- `init` asks only for the mandatory setup items: agent harnesses (`claude-code`, `opencode`), optional local secret files under `~/.config/hosted-orca/secrets/`, and Git identity (`user.name`, `user.email`), then writes `host.yaml` with commented examples for adding languages or SDKs manually (pass `--yes` to write defaults non-interactively; see [examples/host.yaml](./examples/host.yaml) for a full sample).
+- `deploy` reads `./host.yaml`, matches it to its **Installation** automatically (or creates a new **Installation** named `orca-<6-hex>` if unbound), derives `<name>-controller` and `<name>-host`, and saves the **Installation** to `~/.config/hosted-orca/config.json`. Commands run in a folder with no `host.yaml` fall back to the active `current` **Installation**.
+- When running `go run . deploy` inside this repository (`dev` build), `orca-host` builds from local `controller/` and `host/` folders automatically; released builds pull pre-built GHCR images (overrideable with `--local-build`, `--controller-image`, or `--host-image`).
+- Re-running `deploy` needs no flags. To manage your **Installation** later, run `orca-host status`, `orca-host pair`, `orca-host wake`, `orca-host stop`, `orca-host ssh`, `orca-host list`, `orca-host use <name>`, or `orca-host destroy`.
+- Enable shell autocomplete with `orca-host completion bash` (or `zsh`, `fish`, `powershell`).
 
-The command prints a **Controller Pairing** QR code, URL, and pairing code.
+> On the Fly.io Free plan (5 GB maximum volume size), `--host-volume-gb 5` is the default.
 
-Re-running setup is idempotent: it rebuilds and redeploys the **Orca Host** image only when the **Toolchain** changed, and always re-applies **Configuration** to **Host State**.
+The command prints a **Controller Pairing** QR code, `orca-lifecycle://` pairing link, URL, and pairing code.
 
 ### 2. Install and pair the Lifecycle App
 
@@ -85,30 +86,38 @@ cd app
 flutter run
 ```
 
-Scan the **Controller Pairing** QR code (or enter the URL and code manually).
+Scan the **Controller Pairing** QR code, paste the `orca-lifecycle://` pairing link, or enter the URL and code manually. Run `orca-host pair` anytime to generate a fresh pairing code without redeploying.
 
 ### 3. Sign in to Orca Relay
 
-Wake the **Orca Host** from the **Lifecycle App**, then sign in to **Orca Relay** once from your Mac:
+Wake the **Orca Host** from the **Lifecycle App** (or run `orca-host wake`), then sign in to **Orca Relay** once from your Mac:
 
 ```sh
-fly ssh console -a <host-app-name> -C "sh -lc 'orca-ide auth login'"
+orca-host ssh "orca-ide auth login"
 ```
 
 After you sign in, **Orca Relay** status shows `Signed in` inside the **Lifecycle App**, and you can tap **Pair Orca Mobile** to generate an `orca://...` pairing link for **Orca Mobile**.
 
-## Running Tests
+## Running Tests and Lint
+
+```sh
+make test
+make lint
+```
+
+You can also run each suite directly:
 
 ```sh
 ./host/entrypoint_test.sh
 (cd host/helper && go test -count=1 ./... && go vet ./...)
 (cd controller && go test -count=1 ./... && go vet ./...)
-(cd setup && go test -count=1 ./... && go vet ./...)
+(cd cli && go test -count=1 ./... && go vet ./...)
 (cd app && flutter analyze && flutter test)
 ```
 
 ## Key Documents
 
 - [GLOSSARY.md](./GLOSSARY.md) — Canonical domain terms.
-- [docs/adr/](./docs/adr/) — Architecture decisions (`0001`–`0005`).
+- [docs/host-manifest.md](./docs/host-manifest.md) — Complete `host.yaml` property reference.
+- [docs/adr/](./docs/adr/) — Architecture decisions (`0001`–`0007`).
 - [docs/research/](./docs/research/) — Verified platform research (Fly.io, Orca Linux, Flutter, GitHub).

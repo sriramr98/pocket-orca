@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host-entrypoint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run host entrypoint tests
+        run: ./host/entrypoint_test.sh
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.1"
+      - name: Check Go formatting
+        run: |
+          unformatted=$(gofmt -l host/helper controller cli)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Test host/helper
+        run: cd host/helper && go vet ./... && go test -count=1 ./...
+      - name: Test controller
+        run: cd controller && go vet ./... && go test -count=1 ./...
+      - name: Test cli
+        run: cd cli && go vet ./... && go test -count=1 ./...
+
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Analyze and test Lifecycle App
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test

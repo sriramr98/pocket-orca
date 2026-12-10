@@ -166,6 +166,8 @@ func TestStatusReturnsHostStateForAuthenticatedRequest(t *testing.T) {
 
 			handler := server.NewHandler(server.Config{
 				HostID:    "host-1",
+				HostApp:   "orca-demo-host",
+				Region:    "sin",
 				Provider:  provider,
 				AuthToken: "secret-session-token",
 			})
@@ -192,8 +194,10 @@ func TestStatusReturnsHostStateForAuthenticatedRequest(t *testing.T) {
 			}
 
 			var body struct {
-				Status string `json:"status"`
-				HostID string `json:"host_id"`
+				Status  string `json:"status"`
+				HostID  string `json:"host_id"`
+				HostApp string `json:"host_app"`
+				Region  string `json:"region"`
 			}
 			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 				t.Fatalf("decode response: %v", err)
@@ -203,6 +207,12 @@ func TestStatusReturnsHostStateForAuthenticatedRequest(t *testing.T) {
 			}
 			if body.HostID != "host-1" {
 				t.Fatalf("expected host_id %q, got %q", "host-1", body.HostID)
+			}
+			if body.HostApp != "orca-demo-host" {
+				t.Fatalf("expected host_app %q, got %q", "orca-demo-host", body.HostApp)
+			}
+			if body.Region != "sin" {
+				t.Fatalf("expected region %q, got %q", "sin", body.Region)
 			}
 		})
 	}
@@ -1187,4 +1197,3 @@ func TestHostReplacementEndToEndWithFlyProvider(t *testing.T) {
 		t.Fatalf("expected old machine and volume deleted, got machine=%v volume=%v", deletedOldMachine, deletedOldVolume)
 	}
 }
-

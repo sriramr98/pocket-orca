@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lifecycle_app/controller_client.dart';
-import 'package:lifecycle_app/status_screen.dart';
+import 'package:lifecycle_app/screens/status_screen.dart';
+import 'package:lifecycle_app/services/controller_client.dart';
 
 class FakeControllerClient implements ControllerClient {
   FakeControllerClient(
@@ -704,5 +704,40 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(unauthorizedCalls, 1);
+  });
+
+  testWidgets('displays Connection Chain card with controller and host details',
+      (tester) async {
+    final client = FakeControllerClient(
+      () async => const HostStatus(
+        state: OrcaHostState.stopped,
+        hostId: 'mach-99',
+        volumeId: 'vol-99',
+        hostApp: 'mydev-host',
+        region: 'sin',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HostStatusScreen(
+          client: client,
+          controllerUrl: Uri.parse('https://mydev-controller.fly.dev'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Connection Chain'), findsOneWidget);
+    expect(
+      find.text(
+        'Lifecycle App -> Lifecycle Controller: https://mydev-controller.fly.dev',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Lifecycle Controller -> Orca Host: mydev-host (mach-99, sin)'),
+      findsOneWidget,
+    );
   });
 }

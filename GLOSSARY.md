@@ -75,3 +75,7 @@ _Avoid_: settings, preferences
 **Credentials**:
 Secret material (personal access tokens, API keys, and harness logins) the **Orca Host** uses on the user's behalf, stored in **Host State**.
 _Avoid_: secrets, tokens
+
+**Host CLI**:
+The standalone command-line tool (`orca-host`) that creates, configures, pairs, and manages **Installations** from a user's machine.
+_Avoid_: setup script, setup tool

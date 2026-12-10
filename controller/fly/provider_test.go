@@ -1012,4 +1012,3 @@ func TestFlyProviderConfirmDeleteReplacedDeletesMachineAndVolume(t *testing.T) {
 		}
 	})
 }
-

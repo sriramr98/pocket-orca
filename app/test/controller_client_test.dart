@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lifecycle_app/controller_client.dart';
+import 'package:lifecycle_app/services/controller_client.dart';
 
 void main() {
   group('HttpControllerClient', () {
@@ -388,7 +388,7 @@ void main() {
       expect(jsonPayload.pairingCode, 'secret-1');
 
       final uriPayload = parseControllerPairingPayload(
-        'hosted-orca://pair?url=https%3A%2F%2Fctrl.fly.dev&code=secret-2',
+        'orca-lifecycle://pair?url=https%3A%2F%2Fctrl.fly.dev&code=secret-2',
       );
       expect(uriPayload.controllerUrl, Uri.parse('https://ctrl.fly.dev'));
       expect(uriPayload.pairingCode, 'secret-2');

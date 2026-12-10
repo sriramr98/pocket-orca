@@ -75,3 +75,12 @@ func TestHelperAuthAndEndpoints(t *testing.T) {
 		t.Fatalf("expected pairing_url, got %d %+v", pairResp.StatusCode, pairBody)
 	}
 }
+
+func TestExtractPairingURLHandlesNestedResultWithLeadingText(t *testing.T) {
+	t.Parallel()
+
+	raw := "Connecting...\n" + `{"ok":true,"result":{"available":true,"pairingUrl":"orca://pair?code=nested-456","qr":"BIG_QR"}}`
+	if got := extractPairingURL(raw); got != "orca://pair?code=nested-456" {
+		t.Fatalf("extractPairingURL = %q, want %q", got, "orca://pair?code=nested-456")
+	}
+}

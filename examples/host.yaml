@@ -1,0 +1,41 @@
+# Example Host Manifest (see docs/host-manifest.md for all properties).
+version: "1"
+
+toolchain:
+  # Languages, installed via mise (version-pinned).
+  # Keys are mise plugin names: "go" = Go, "node" = Node.js, "python" = Python 3.
+  languages:
+    go: "1.27.1"
+    node: "22"
+    python: "3.12"
+
+  # Agent harnesses, installed via npm (a pinned version or "latest").
+  harnesses:
+    opencode: latest
+
+  # Optional SDKs (dedicated installers):
+  # sdks:
+  #   flutter: "3.44.2"
+  #   android:
+  #     platforms: ["35"]
+  #     build-tools: ["35.0.0"]
+
+  # Escape hatch for anything else, run at image build:
+  # run:
+  #   - "curl -fsSL https://example.com/install | sh"
+
+# Optional non-secret settings applied to Host State:
+# configuration:
+#   git:
+#     name: "Your Name"
+#     email: "you@example.com"
+#   dotfiles: "https://github.com/you/dotfiles"
+
+# Optional secrets synced from local files to Fly secrets and Host State during deploy:
+# credentials:
+#   - name: "GH_TOKEN"
+#     type: "pat"
+#     path: "~/.config/hosted-orca/secrets/gh-token"
+#   - name: "ANTHROPIC_API_KEY"
+#     type: "api-key"
+#     path: "~/.config/hosted-orca/secrets/anthropic-api-key"

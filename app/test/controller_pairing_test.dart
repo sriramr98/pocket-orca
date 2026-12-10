@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lifecycle_app/controller_client.dart';
 import 'package:lifecycle_app/main.dart';
-import 'package:lifecycle_app/pairing_storage.dart';
+import 'package:lifecycle_app/services/controller_client.dart';
+import 'package:lifecycle_app/services/pairing_storage.dart';
 
 class FakePairingStorage implements PairingStorage {
   FakePairingStorage([this._stored]);

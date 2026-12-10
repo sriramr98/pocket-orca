@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:lifecycle_app/controller_client.dart';
-import 'package:lifecycle_app/pairing_screen.dart';
-import 'package:lifecycle_app/pairing_storage.dart';
-import 'package:lifecycle_app/status_screen.dart';
+import 'package:lifecycle_app/screens/pairing_screen.dart';
+import 'package:lifecycle_app/screens/status_screen.dart';
+import 'package:lifecycle_app/services/controller_client.dart';
+import 'package:lifecycle_app/services/pairing_storage.dart';
 
 /// Builds a [ControllerClient] for the paired [credentials].
 typedef ControllerClientBuilder = ControllerClient Function(
@@ -47,6 +47,7 @@ class LifecycleApp extends StatefulWidget {
 class _LifecycleAppState extends State<LifecycleApp> {
   bool _loadingCredentials = true;
   ControllerClient? _client;
+  Uri? _controllerUrl;
   String? _pairingNotice;
 
   @override
@@ -63,6 +64,7 @@ class _LifecycleAppState extends State<LifecycleApp> {
     setState(() {
       _client =
           credentials == null ? null : widget.clientBuilder(credentials);
+      _controllerUrl = credentials?.controllerUrl;
       _loadingCredentials = false;
     });
   }
@@ -74,6 +76,7 @@ class _LifecycleAppState extends State<LifecycleApp> {
     }
     setState(() {
       _client = widget.clientBuilder(credentials);
+      _controllerUrl = credentials.controllerUrl;
       _pairingNotice = null;
     });
   }
@@ -85,6 +88,7 @@ class _LifecycleAppState extends State<LifecycleApp> {
     }
     setState(() {
       _client = null;
+      _controllerUrl = null;
       _pairingNotice = notice;
     });
   }
@@ -101,6 +105,7 @@ class _LifecycleAppState extends State<LifecycleApp> {
     } else if (_client != null) {
       home = HostStatusScreen(
         client: _client!,
+        controllerUrl: _controllerUrl,
         onUnpair: () => _clearSession(),
         onUnauthorized: () => _clearSession(
           notice:

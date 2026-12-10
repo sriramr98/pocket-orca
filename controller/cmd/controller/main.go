@@ -85,6 +85,8 @@ func newControllerHandler(getenv func(string) string) (http.Handler, error) {
 	return server.NewHandler(server.Config{
 		HostID:     getenv("ORCA_HOST_ID"),
 		VolumeID:   getenv("ORCA_VOLUME_ID"),
+		HostApp:    getenv("FLY_HOST_APP"),
+		Region:     getenv("FLY_REGION"),
 		Provider:   provider,
 		HostHelper: helper,
 		Store:      st,

@@ -1,7 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lifecycle_app/controller_client.dart';
-import 'package:lifecycle_app/pairing_storage.dart';
+import 'package:lifecycle_app/models/controller_models.dart';
+import 'package:lifecycle_app/services/pairing_storage.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
