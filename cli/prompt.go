@@ -165,8 +165,12 @@ func newLinePrompter(in io.Reader, out io.Writer) *linePrompter {
 	if out == nil {
 		out = io.Discard
 	}
+	reader, ok := in.(*bufio.Reader)
+	if !ok {
+		reader = bufio.NewReader(in)
+	}
 	return &linePrompter{
-		reader: bufio.NewReader(in),
+		reader: reader,
 		out:    out,
 	}
 }

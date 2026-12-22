@@ -95,7 +95,7 @@ func (c *Config) Resolve(name string) (Installation, error) {
 		target = strings.TrimSpace(c.Current)
 	}
 	if target == "" {
-		return Installation{}, errors.New("no active Installation; run `orca-host deploy` first or pass `--name`")
+		return Installation{}, errors.New("no active Installation; run `orca-host init` and `orca-host deploy` first or pass `--name`")
 	}
 	inst, ok := c.Installations[target]
 	if !ok {

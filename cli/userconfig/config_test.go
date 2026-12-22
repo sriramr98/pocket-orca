@@ -88,6 +88,12 @@ func TestSecretFilesExpandWriteAndRead(t *testing.T) {
 	if displayPath != "~/.config/hosted-orca/secrets/gh-token" {
 		t.Fatalf("unexpected display path %q", displayPath)
 	}
+	if got := SecretFileNameForEnvVar("GH_TOKEN"); got != "gh-token" {
+		t.Fatalf("SecretFileNameForEnvVar(GH_TOKEN) = %q, want %q", got, "gh-token")
+	}
+	if got := DefaultSecretPath("ANTHROPIC_API_KEY"); got != "~/.config/hosted-orca/secrets/anthropic-api-key" {
+		t.Fatalf("DefaultSecretPath(ANTHROPIC_API_KEY) = %q, want %q", got, "~/.config/hosted-orca/secrets/anthropic-api-key")
+	}
 
 	expanded, err := ExpandPath(displayPath, homeDir)
 	if err != nil {

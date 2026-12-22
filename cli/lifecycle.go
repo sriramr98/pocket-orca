@@ -272,7 +272,7 @@ func newListCmd(deps cliDeps) *cobra.Command {
 			out := cmd.OutOrStdout()
 			names := cfg.SortedNames()
 			if len(names) == 0 {
-				fmt.Fprintln(out, "No saved Installations. Run `orca-host deploy` to create one.")
+				fmt.Fprintln(out, "No saved Installations. Run `orca-host init` and `orca-host deploy` to create one.")
 				return nil
 			}
 			folderInst, hasFolderInst := cfg.FindByManifestPath(detectLocalManifestPath(deps))

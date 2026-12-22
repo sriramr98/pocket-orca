@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,11 +40,35 @@ func main() {
 		orcaBin = "orca-ide"
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if idlePeriod, enabled := parseAutoSleepMinutes(os.Getenv("ORCA_AUTO_SLEEP_MINUTES")); enabled {
+		ppid := os.Getppid()
+		mon := newIdleMonitor(idleConfig{
+			idlePeriod: idlePeriod,
+			orcaBin:    orcaBin,
+			run:        execRunner,
+			shutdown: func(context.Context) error {
+				return defaultShutdown(ppid)
+			},
+		})
+		go mon.runLoop(ctx)
+	} else {
+		log.Printf("auto-sleep: disabled (ORCA_AUTO_SLEEP_MINUTES=0)")
+	}
+
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           newHandler(token, orcaBin, execRunner),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
 	log.Printf("orca-host-helper listening on %s", addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("orca-host-helper stopped: %v", err)

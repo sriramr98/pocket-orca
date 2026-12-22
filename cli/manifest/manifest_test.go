@@ -288,6 +288,24 @@ credentials:
 			wantErr: "environment variable",
 		},
 		{
+			name: "pat credential without path and invalid env var name",
+			yaml: `version: "1"
+credentials:
+  - name: "gh-token"
+    type: pat
+`,
+			wantErr: "environment variable",
+		},
+		{
+			name: "api-key credential without path and invalid env var name",
+			yaml: `version: "1"
+credentials:
+  - name: "openai-key"
+    type: api-key
+`,
+			wantErr: "environment variable",
+		},
+		{
 			name: "credentials as non-list",
 			yaml: `version: "1"
 credentials:
@@ -409,5 +427,136 @@ func TestRenderScriptIsEmptyWithoutConfiguration(t *testing.T) {
 
 	if got := m.ConfigurationPlan().RenderScript(); got != "" {
 		t.Fatalf("RenderScript() = %q, want empty", got)
+	}
+}
+
+func TestParseAutoSleepMinutes(t *testing.T) {
+	t.Parallel()
+
+	m, err := manifest.Parse([]byte(`version: "1"
+configuration:
+  git:
+    name: "Sriram R"
+    email: "sriram@example.invalid"
+  auto-sleep-minutes: 30
+`))
+	if err != nil {
+		t.Fatalf("Parse returned unexpected error: %v", err)
+	}
+	if m.Configuration.AutoSleepMinutes == nil || *m.Configuration.AutoSleepMinutes != 30 {
+		t.Fatalf("AutoSleepMinutes = %v, want 30", m.Configuration.AutoSleepMinutes)
+	}
+
+	mZero, err := manifest.Parse([]byte(`version: "1"
+configuration:
+  git:
+    name: "Sriram R"
+    email: "sriram@example.invalid"
+  auto-sleep-minutes: 0
+`))
+	if err != nil {
+		t.Fatalf("Parse(0) returned unexpected error: %v", err)
+	}
+	if mZero.Configuration.AutoSleepMinutes == nil || *mZero.Configuration.AutoSleepMinutes != 0 {
+		t.Fatalf("AutoSleepMinutes = %v, want 0", mZero.Configuration.AutoSleepMinutes)
+	}
+
+	_, err = manifest.Parse([]byte(`version: "1"
+configuration:
+  git:
+    name: "Sriram R"
+    email: "sriram@example.invalid"
+  auto-sleep-minutes: -5
+`))
+	if err == nil || !strings.Contains(err.Error(), "auto-sleep-minutes") {
+		t.Fatalf("expected error for negative auto-sleep-minutes, got %v", err)
+	}
+}
+
+func TestUpsertCredential(t *testing.T) {
+	t.Parallel()
+
+	// Empty input creates a valid version "1" manifest with the credential.
+	created, err := manifest.UpsertCredential(nil, manifest.Credential{
+		Name: "GH_TOKEN",
+		Type: "pat",
+		Path: "~/.config/hosted-orca/secrets/gh-token",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCredential(nil) error: %v", err)
+	}
+	parsedCreated, err := manifest.Parse(created)
+	if err != nil {
+		t.Fatalf("Parse(created) error: %v", err)
+	}
+	if len(parsedCreated.Credentials) != 1 || parsedCreated.Credentials[0].Path != "~/.config/hosted-orca/secrets/gh-token" {
+		t.Fatalf("unexpected created credentials: %+v", parsedCreated.Credentials)
+	}
+
+	// Existing manifest preserves comments, toolchain, configuration, and adds path to unlinked entry + appends new entry.
+	initial := []byte(`# Host manifest comment
+version: "1"
+
+toolchain:
+  languages:
+    go: "1.27.1"
+
+configuration:
+  git:
+    name: "Ada"
+    email: "ada@example.invalid"
+
+credentials:
+  - name: "OPENAI_API_KEY"
+    type: "api-key"
+`)
+	step1, err := manifest.UpsertCredential(initial, manifest.Credential{
+		Name: "OPENAI_API_KEY",
+		Type: "api-key",
+		Path: "~/.config/hosted-orca/secrets/openai-api-key",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCredential(existing entry) error: %v", err)
+	}
+	step2, err := manifest.UpsertCredential(step1, manifest.Credential{
+		Name: "GH_TOKEN",
+		Type: "pat",
+		Path: "~/.config/hosted-orca/secrets/gh-token",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCredential(append entry) error: %v", err)
+	}
+	// Update existing path in-place.
+	step3, err := manifest.UpsertCredential(step2, manifest.Credential{
+		Name: "GH_TOKEN",
+		Type: "pat",
+		Path: "~/.config/hosted-orca/secrets/gh-token-v2",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCredential(update path) error: %v", err)
+	}
+
+	text := string(step3)
+	if !strings.Contains(text, "# Host manifest comment") {
+		t.Fatalf("expected comment to be preserved, got:\n%s", text)
+	}
+	parsed, err := manifest.Parse(step3)
+	if err != nil {
+		t.Fatalf("Parse(step3) error: %v", err)
+	}
+	if parsed.Toolchain == nil || parsed.Toolchain.Languages["go"] != "1.27.1" {
+		t.Fatalf("expected toolchain preserved, got %+v", parsed.Toolchain)
+	}
+	if parsed.Configuration == nil || parsed.Configuration.Git == nil || parsed.Configuration.Git.Name != "Ada" {
+		t.Fatalf("expected configuration preserved, got %+v", parsed.Configuration)
+	}
+	if len(parsed.Credentials) != 2 {
+		t.Fatalf("len(Credentials) = %d, want 2", len(parsed.Credentials))
+	}
+	if parsed.Credentials[0].Path != "~/.config/hosted-orca/secrets/openai-api-key" {
+		t.Fatalf("Credentials[0].Path = %q", parsed.Credentials[0].Path)
+	}
+	if parsed.Credentials[1].Path != "~/.config/hosted-orca/secrets/gh-token-v2" {
+		t.Fatalf("Credentials[1].Path = %q", parsed.Credentials[1].Path)
 	}
 }

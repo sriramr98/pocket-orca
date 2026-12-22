@@ -13,6 +13,16 @@ func SecretDisplayPath(filename string) string {
 	return "~/.config/hosted-orca/secrets/" + strings.TrimSpace(filename)
 }
 
+// SecretFileNameForEnvVar converts an environment variable name (such as GH_TOKEN) to its secret filename (gh-token).
+func SecretFileNameForEnvVar(envVar string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(envVar), "_", "-"))
+}
+
+// DefaultSecretPath returns the standard Host Manifest secret file path for an environment variable name.
+func DefaultSecretPath(envVar string) string {
+	return SecretDisplayPath(SecretFileNameForEnvVar(envVar))
+}
+
 // ExpandPath resolves a leading ~ against homeDir (or os.UserHomeDir when empty).
 func ExpandPath(rawPath, homeDir string) (string, error) {
 	trimmed := strings.TrimSpace(rawPath)

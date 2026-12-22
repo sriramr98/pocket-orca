@@ -54,8 +54,9 @@ type AndroidSDK struct {
 // Configuration is the non-secret per-user settings (Git identity and dotfiles)
 // applied to Host State.
 type Configuration struct {
-	Git      *GitIdentity `yaml:"git"`
-	Dotfiles string       `yaml:"dotfiles"`
+	Git              *GitIdentity `yaml:"git"`
+	Dotfiles         string       `yaml:"dotfiles"`
+	AutoSleepMinutes *int         `yaml:"auto-sleep-minutes"`
 }
 
 // GitIdentity is the owner's commit name and email.
@@ -127,6 +128,9 @@ func validate(m *Manifest) error {
 	m.Configuration.Dotfiles = strings.TrimSpace(m.Configuration.Dotfiles)
 	if m.Configuration.Dotfiles != "" && !isValidDotfilesURL(m.Configuration.Dotfiles) {
 		return fmt.Errorf(`host manifest "configuration.dotfiles" value %q must be an http(s) URL`, m.Configuration.Dotfiles)
+	}
+	if m.Configuration.AutoSleepMinutes != nil && *m.Configuration.AutoSleepMinutes < 0 {
+		return fmt.Errorf(`host manifest "configuration.auto-sleep-minutes" must be 0 or greater, got %d`, *m.Configuration.AutoSleepMinutes)
 	}
 	return nil
 }
@@ -281,8 +285,8 @@ func validateCredentials(creds []Credential) error {
 		if !validCredentialTypes[c.Type] {
 			return fmt.Errorf(`host manifest "credentials" entry %q has unknown type %q`, c.Name, c.Type)
 		}
-		if c.Path != "" && !validEnvVarNamePattern.MatchString(c.Name) {
-			return fmt.Errorf(`host manifest "credentials" entry %q with path must use a valid environment variable name`, c.Name)
+		if (c.Path != "" || c.Type == "pat" || c.Type == "api-key") && !validEnvVarNamePattern.MatchString(c.Name) {
+			return fmt.Errorf(`host manifest "credentials" entry %q must use a valid environment variable name`, c.Name)
 		}
 	}
 	return nil

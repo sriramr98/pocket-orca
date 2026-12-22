@@ -1,6 +1,6 @@
 # Host Manifest Reference (`host.yaml`)
 
-The **Host Manifest** (`host.yaml`) declares the **Toolchain**, **Configuration**, and **Credentials** for one Hosted Orca **Installation**. You pass it to `orca-host deploy` (or place `host.yaml` in your working folder so `orca-host` picks it up automatically).
+The **Host Manifest** (`host.yaml`) declares the **Toolchain**, **Configuration**, and **Credentials** for one Hosted Orca **Installation**. Creating a new **Installation** with `orca-host deploy` requires `host.yaml` (run `orca-host init` first, pass `--manifest <path>`, or place `host.yaml` in your working folder).
 
 `orca-host` validates `host.yaml` strictly and rejects unknown fields.
 
@@ -39,7 +39,8 @@ When `toolchain` declares any step, `orca-host` installs `mise` (`MISE_DATA_DIR=
 | `configuration.git.name` | string | Yes if `configuration` is set | No | Global Git `user.name` |
 | `configuration.git.email` | string | Yes if `configuration` is set | No | Global Git `user.email` |
 | `configuration.dotfiles` | string | No | No | `http://` or `https://` Git URL cloned once to `$HOME/.dotfiles` |
-| `credentials[].name` | string | Yes if entry exists | No | Environment variable name (POSIX identifier when `path` is set) |
+| `configuration.auto-sleep-minutes` | integer | No | No | Idle minutes before the **Orca Host** stops (`15` by default, `0` to disable) |
+| `credentials[].name` | string | Yes if entry exists | No | Environment variable name (POSIX identifier for `pat`, `api-key`, or when `path` is set) |
 | `credentials[].type` | string | Yes if entry exists | No | One of `"pat"`, `"api-key"`, or `"login"` |
 | `credentials[].path` | string | No | No | Local secret file path read during `deploy` (supports `~/`) |
 
@@ -95,16 +96,19 @@ When `toolchain` declares any step, `orca-host` installs `mise` (`MISE_DATA_DIR=
   - `configuration.git.name` (non-empty string) sets `git config --global user.name` in **Host State**.
   - `configuration.git.email` (valid email with one `@`, no whitespace) sets `git config --global user.email` in **Host State**.
   - `configuration.dotfiles` (optional `http://` or `https://` URL) runs `[ -d "$HOME/.dotfiles" ] || git clone <url> "$HOME/.dotfiles"`. Existing `$HOME/.dotfiles` directories are not overwritten.
+  - `configuration.auto-sleep-minutes` (optional integer `>= 0`) sets `ORCA_AUTO_SLEEP_MINUTES` on the **Orca Host**. The default is `15` minutes. Set `0` to disable auto-sleep.
 
 ### `credentials`
 - **Type**: list of credential objects (`name`, `type`, optional `path`)
 - **Fields**:
-  - `name`: Required string. When `path` is set, `name` must match `^[A-Za-z_][A-Za-z0-9_]*$` so it works as an environment variable name.
+  - `name`: Required string. When `type` is `"pat"` or `"api-key"`, or when `path` is set, `name` must match `^[A-Za-z_][A-Za-z0-9_]*$` so it works as an environment variable name.
   - `type`: Required string; must be `"pat"`, `"api-key"`, or `"login"`.
-  - `path`: Optional path on your local machine (leading `~/` expands to your home directory). `orca-host init` writes secret files under `~/.config/hosted-orca/secrets/` with `0600` permissions.
+  - `path`: Optional path on your local machine (leading `~/` expands to your home directory). `orca-host init` and `orca-host deploy` write secret files under `~/.config/hosted-orca/secrets/` with `0600` permissions.
 - **Behavior during `deploy`**:
-  - If `path` is **set**: `orca-host deploy` reads the trimmed file contents (failing if the file is missing or empty), imports the variable into Fly secrets on `<name>-host`, exports it into `/data/home/.config/orca-host/env` (mode `0600`), and runs `gh auth setup-git` if `GH_TOKEN` is set.
-  - If `path` is **omitted**: the entry is treated as declared-only and is not injected automatically.
+  - When `path` is **set** and the file exists: `orca-host deploy` reads the trimmed file value, imports the variable into Fly secrets on `<name>-host`, writes it into `/data/home/.config/orca-host/env` (mode `0600`), and runs `gh auth setup-git` if `GH_TOKEN` is set.
+  - When `path` is **set** and the file is missing or empty: `orca-host deploy` prompts you for the value, saves it to `path` (mode `0600`), and syncs it to `<name>-host` (or fails when `--skip-host-bootstrap` is set or input is empty).
+  - When `path` is **omitted** for a `"pat"` or `"api-key"` entry: `orca-host deploy` prompts you for the value, saves it under `~/.config/hosted-orca/secrets/` (mode `0600`), and updates `host.yaml` to set `path` so future deploys reuse the file without prompting.
+  - On a first deploy without `GH_TOKEN` in `host.yaml`: if you enter a GitHub PAT (or pass `--github-pat`), `orca-host deploy` saves it to `~/.config/hosted-orca/secrets/gh-token` (mode `0600`) and links it in `host.yaml`. Future deploys on an existing **Orca Host** do not prompt for `GH_TOKEN`.
 
 ---
 

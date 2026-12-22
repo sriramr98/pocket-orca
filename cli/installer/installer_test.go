@@ -898,6 +898,95 @@ func TestExecRunnerExecutesSubprocessWithStdin(t *testing.T) {
 	}
 }
 
+func TestRunSkipsGitHubPATPromptOnExistingHostAndSetsAutoSleep(t *testing.T) {
+	t.Parallel()
+
+	flyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/platform/regions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Regions": []map[string]any{{"code": "sin", "name": "Singapore"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-existing":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "ctrl-existing", "hostname": "ctrl-existing.fly.dev"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-existing":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "host-existing"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/ctrl-existing/volumes":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "vol_c", "name": "controller_data", "region": "sin", "size_gb": 1}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-existing/volumes":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "vol_h", "name": "orca_data", "region": "sin", "size_gb": 5}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/host-existing/machines":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": "mach_existing", "state": "started", "config": map[string]any{"mounts": []map[string]any{{"volume": "vol_h"}}}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer flyServer.Close()
+
+	runner := &fakeRunner{
+		handler: func(spec installer.CommandSpec, _ string) (string, string, error) {
+			joined := strings.Join(spec.Args, " ")
+			if spec.Name == "fly" && strings.Contains(joined, "tokens create deploy") {
+				return "FlyV1 tok", "", nil
+			}
+			if strings.Contains(joined, "orca-ide pair --mobile --relay --json") {
+				return `{"url":"orca://pair?code=ok"}`, "", nil
+			}
+			return "", "", nil
+		},
+	}
+
+	autoSleep := 25
+	var outBuf bytes.Buffer
+	_, err := installer.Run(context.Background(), installer.Dependencies{
+		Fly: flyapi.NewClient(flyapi.Config{
+			APIToken:   "org-secret",
+			BaseURL:    flyServer.URL,
+			HTTPClient: flyServer.Client(),
+		}),
+		Runner:        runner,
+		In:            strings.NewReader(""),
+		Out:           &outBuf,
+		RetryInterval: time.Millisecond,
+	}, installer.Options{
+		ControllerApp: "ctrl-existing",
+		HostApp:       "host-existing",
+		RepoRoot:      findRepoRoot(t),
+		Manifest: &manifest.Manifest{
+			Version: "1",
+			Configuration: &manifest.Configuration{
+				Git:              &manifest.GitIdentity{Name: "Ada", Email: "ada@example.invalid"},
+				AutoSleepMinutes: &autoSleep,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	if strings.Contains(outBuf.String(), "Enter fine-grained GitHub PAT") {
+		t.Fatalf("expected no GitHub PAT prompt on existing host:\n%s", outBuf.String())
+	}
+
+	var sawAutoSleepSecret bool
+	for _, cmd := range runner.commands {
+		joined := strings.Join(cmd.Args, " ")
+		if cmd.Name == "fly" && joined == "secrets import -a host-existing" {
+			if strings.Contains(cmd.Stdin, "ORCA_AUTO_SLEEP_MINUTES=25") {
+				sawAutoSleepSecret = true
+			}
+		}
+		if strings.Contains(joined, "/data/home/.config/orca-host/env") && strings.Contains(joined, "cat >") {
+			t.Fatalf("expected /data/home/.config/orca-host/env not to be overwritten when no credential secrets were passed")
+		}
+	}
+	if !sawAutoSleepSecret {
+		t.Fatal("expected ORCA_AUTO_SLEEP_MINUTES=25 in fly secrets import -a host-existing")
+	}
+}
+
 func findRepoRoot(t *testing.T) string {
 	t.Helper()
 	return "../../"

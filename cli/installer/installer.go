@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,6 +132,12 @@ type SetupPlan struct {
 	HostVolumeSizeGB       int
 }
 
+// ProvisionedInfo carries resolved Installation metadata once both Fly Apps exist.
+type ProvisionedInfo struct {
+	Region        string
+	ControllerURL string
+}
+
 // Dependencies holds the external clients and streams used by Run.
 type Dependencies struct {
 	Fly           FlyClient
@@ -138,6 +145,7 @@ type Dependencies struct {
 	In            io.Reader
 	Out           io.Writer
 	RetryInterval time.Duration
+	OnProvisioned func(ProvisionedInfo) error
 }
 
 // SetupResult holds the provisioned resource IDs and pairing details.
@@ -234,15 +242,6 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 	if pat := strings.TrimSpace(opts.GitHubPAT); pat != "" {
 		hostSecrets["GH_TOKEN"] = pat
 	}
-	if !opts.SkipHostBootstrap && hostSecrets["GH_TOKEN"] == "" {
-		pat, err := promptGitHubPAT(deps.In, out, "")
-		if err != nil {
-			return SetupResult{}, err
-		}
-		if pat != "" {
-			hostSecrets["GH_TOKEN"] = pat
-		}
-	}
 
 	regionRes, err := deps.Fly.ResolveRegion(ctx, plan.Region)
 	if err != nil {
@@ -269,11 +268,26 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 		return SetupResult{}, wrapEnsureAppError(plan.HostApp, err)
 	}
 
+	controllerURL := resolveControllerURL(ctrlApp, plan.ControllerApp)
+	if deps.OnProvisioned != nil {
+		if err := deps.OnProvisioned(ProvisionedInfo{
+			Region:        plan.Region,
+			ControllerURL: controllerURL,
+		}); err != nil {
+			return SetupResult{}, err
+		}
+	}
+
+	flyHostSecrets := cloneStringMap(hostSecrets)
+	if opts.Manifest != nil && opts.Manifest.Configuration != nil && opts.Manifest.Configuration.AutoSleepMinutes != nil {
+		flyHostSecrets["ORCA_AUTO_SLEEP_MINUTES"] = strconv.Itoa(*opts.Manifest.Configuration.AutoSleepMinutes)
+	}
+
 	helperToken, _, err := pairing.NewSecret()
 	if err != nil {
 		return SetupResult{}, err
 	}
-	stagedHostSecrets := cloneStringMap(hostSecrets)
+	stagedHostSecrets := cloneStringMap(flyHostSecrets)
 	stagedHostSecrets["ORCA_HOST_HELPER_TOKEN"] = helperToken
 	if err := setHostSecrets(ctx, deps.Runner, plan.HostApp, stagedHostSecrets, true); err != nil {
 		return SetupResult{}, err
@@ -312,8 +326,8 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 		return SetupResult{}, err
 	}
 
-	if !rebuilt && len(opts.HostSecrets) > 0 {
-		if err := setHostSecrets(ctx, deps.Runner, plan.HostApp, opts.HostSecrets, false); err != nil {
+	if !rebuilt && len(flyHostSecrets) > 0 {
+		if err := setHostSecrets(ctx, deps.Runner, plan.HostApp, flyHostSecrets, false); err != nil {
 			return SetupResult{}, err
 		}
 	}
@@ -360,7 +374,6 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 		return SetupResult{}, fmt.Errorf("deploy Lifecycle Controller: %w", err)
 	}
 
-	controllerURL := resolveControllerURL(ctrlApp, plan.ControllerApp)
 	pairingPayload, err := pairing.FormatPayload(controllerURL, pairingSecret)
 	if err != nil {
 		return SetupResult{}, err

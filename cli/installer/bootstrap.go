@@ -1,10 +1,8 @@
 package installer
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -50,25 +48,8 @@ func ensureOrcaRelayAuth(ctx context.Context, deps Dependencies, out io.Writer, 
 	return nil
 }
 
-func promptGitHubPAT(in io.Reader, out io.Writer, patFlag string) (string, error) {
-	pat := strings.TrimSpace(patFlag)
-	if pat != "" || in == nil {
-		return pat, nil
-	}
-	fmt.Fprintln(out, "Create a fine-grained GitHub PAT for selected repositories with Contents (read/write) and Pull requests (read/write):")
-	fmt.Fprintln(out, "https://github.com/settings/personal-access-tokens/new?name=hosted-orca-host&contents=write&pull_requests=write")
-	fmt.Fprint(out, "Enter fine-grained GitHub PAT (leave empty to skip): ")
-	reader := bufio.NewReader(in)
-	line, err := reader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("read GitHub PAT: %w", err)
-	}
-	return strings.TrimSpace(line), nil
-}
-
 func persistHostSecrets(ctx context.Context, deps Dependencies, out io.Writer, hostApp string, secrets map[string]string) (bool, error) {
 	if len(secrets) == 0 {
-		fmt.Fprintln(out, "Skipped GitHub PAT setup.")
 		return false, nil
 	}
 
@@ -79,7 +60,6 @@ func persistHostSecrets(ctx context.Context, deps Dependencies, out io.Writer, h
 		}
 	}
 	if len(keys) == 0 {
-		fmt.Fprintln(out, "Skipped GitHub PAT setup.")
 		return false, nil
 	}
 	sort.Strings(keys)
