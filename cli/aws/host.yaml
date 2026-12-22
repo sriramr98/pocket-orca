@@ -1,0 +1,36 @@
+# Host Manifest for Hosted Orca (see README.md and examples/host.yaml for all options).
+version: "1"
+
+toolchain:
+  # Agent harnesses installed via npm (claude-code | opencode).
+  harnesses:
+    claude-code: latest
+
+  # Optional: add languages, SDKs, or custom build commands manually:
+  # languages:           # installed via mise (pinned versions required)
+  #   go: "1.27.1"
+  #   node: "22"
+  #   python: "3.12"
+  # sdks:
+  #   flutter: "3.44.2"
+  #   android:
+  #     platforms: ["35"]
+  #     build-tools: ["35.0.0"]
+  # run:
+  #   - "curl -fsSL https://example.com/install.sh | sh"
+
+# Non-secret settings applied to persistent Host State.
+configuration:
+  git:
+    name: "Sriram R"
+    email: "sriramr083@gmail.com"
+  # dotfiles: "https://github.com/you/dotfiles"
+
+# Local secret files synced to Fly secrets and Host State during `orca-host deploy`:
+# credentials:
+#   - name: "GH_TOKEN"
+#     type: "pat"
+#     path: "~/.config/hosted-orca/secrets/gh-token"
+#   - name: "ANTHROPIC_API_KEY"
+#     type: "api-key"
+#     path: "~/.config/hosted-orca/secrets/anthropic-api-key"

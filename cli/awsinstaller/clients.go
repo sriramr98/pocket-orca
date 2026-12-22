@@ -10,6 +10,7 @@ import (
 
 	awsclient "github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
@@ -40,6 +41,17 @@ type IAMAPI interface {
 	AddRoleToInstanceProfile(ctx context.Context, params *iam.AddRoleToInstanceProfileInput, optFns ...func(*iam.Options)) (*iam.AddRoleToInstanceProfileOutput, error)
 	RemoveRoleFromInstanceProfile(ctx context.Context, params *iam.RemoveRoleFromInstanceProfileInput, optFns ...func(*iam.Options)) (*iam.RemoveRoleFromInstanceProfileOutput, error)
 	DeleteInstanceProfile(ctx context.Context, params *iam.DeleteInstanceProfileInput, optFns ...func(*iam.Options)) (*iam.DeleteInstanceProfileOutput, error)
+	SimulatePrincipalPolicy(ctx context.Context, params *iam.SimulatePrincipalPolicyInput, optFns ...func(*iam.Options)) (*iam.SimulatePrincipalPolicyOutput, error)
+	GetUser(ctx context.Context, params *iam.GetUserInput, optFns ...func(*iam.Options)) (*iam.GetUserOutput, error)
+	CreateUser(ctx context.Context, params *iam.CreateUserInput, optFns ...func(*iam.Options)) (*iam.CreateUserOutput, error)
+	GetPolicy(ctx context.Context, params *iam.GetPolicyInput, optFns ...func(*iam.Options)) (*iam.GetPolicyOutput, error)
+	CreatePolicy(ctx context.Context, params *iam.CreatePolicyInput, optFns ...func(*iam.Options)) (*iam.CreatePolicyOutput, error)
+	ListPolicyVersions(ctx context.Context, params *iam.ListPolicyVersionsInput, optFns ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error)
+	CreatePolicyVersion(ctx context.Context, params *iam.CreatePolicyVersionInput, optFns ...func(*iam.Options)) (*iam.CreatePolicyVersionOutput, error)
+	DeletePolicyVersion(ctx context.Context, params *iam.DeletePolicyVersionInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error)
+	AttachUserPolicy(ctx context.Context, params *iam.AttachUserPolicyInput, optFns ...func(*iam.Options)) (*iam.AttachUserPolicyOutput, error)
+	ListAccessKeys(ctx context.Context, params *iam.ListAccessKeysInput, optFns ...func(*iam.Options)) (*iam.ListAccessKeysOutput, error)
+	CreateAccessKey(ctx context.Context, params *iam.CreateAccessKeyInput, optFns ...func(*iam.Options)) (*iam.CreateAccessKeyOutput, error)
 }
 
 // DynamoDBAPI defines the AWS DynamoDB operations used by awsinstaller.
@@ -104,17 +116,58 @@ type Clients struct {
 
 // NewAWSClients loads default AWS credentials/config for region and builds SDK clients.
 func NewAWSClients(ctx context.Context, region string) (Clients, error) {
+	return NewAWSClientsWithProfile(ctx, region, "")
+}
+
+// NewAWSClientsWithProfile loads AWS credentials/config for region and optional shared profile.
+func NewAWSClientsWithProfile(ctx context.Context, region, profile string) (Clients, error) {
 	var loadOpts []func(*awsconfig.LoadOptions) error
 	if trimmed := strings.TrimSpace(region); trimmed != "" {
 		loadOpts = append(loadOpts, awsconfig.WithRegion(trimmed))
 	}
+	trimmedProfile := strings.TrimSpace(profile)
+	if trimmedProfile != "" {
+		loadOpts = append(loadOpts, awsconfig.WithSharedConfigProfile(trimmedProfile))
+	}
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)
 	if err != nil {
-		return Clients{}, fmt.Errorf("load AWS configuration: %w (check AWS credentials/profile or run `aws configure`)", err)
+		if trimmedProfile != "" {
+			return Clients{}, fmt.Errorf("load AWS configuration for profile %q: %w (run `orca-host aws setup --profile %s`)", trimmedProfile, err, trimmedProfile)
+		}
+		return Clients{}, fmt.Errorf("load AWS configuration: %w (run `orca-host aws setup`)", err)
 	}
 	if strings.TrimSpace(cfg.Region) == "" {
 		cfg.Region = DefaultRegion
 	}
+	return clientsFromConfig(cfg), nil
+}
+
+// NewAWSClientsWithStaticCredentials builds SDK clients backed directly by static access keys.
+func NewAWSClientsWithStaticCredentials(ctx context.Context, region, accessKeyID, secretAccessKey, sessionToken string) (Clients, error) {
+	accessKeyID = strings.TrimSpace(accessKeyID)
+	secretAccessKey = strings.TrimSpace(secretAccessKey)
+	sessionToken = strings.TrimSpace(sessionToken)
+	if accessKeyID == "" || secretAccessKey == "" {
+		return Clients{}, fmt.Errorf("AWS access key ID and secret access key cannot be empty")
+	}
+	effectiveRegion := strings.TrimSpace(region)
+	if effectiveRegion == "" {
+		effectiveRegion = DefaultRegion
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(
+		ctx,
+		awsconfig.WithRegion(effectiveRegion),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, sessionToken)),
+		awsconfig.WithSharedConfigFiles(nil),
+		awsconfig.WithSharedCredentialsFiles(nil),
+	)
+	if err != nil {
+		return Clients{}, fmt.Errorf("build AWS configuration from access keys: %w", err)
+	}
+	return clientsFromConfig(cfg), nil
+}
+
+func clientsFromConfig(cfg awsclient.Config) Clients {
 	return Clients{
 		STS:      sts.NewFromConfig(cfg),
 		IAM:      iam.NewFromConfig(cfg),
@@ -122,7 +175,24 @@ func NewAWSClients(ctx context.Context, region string) (Clients, error) {
 		EC2:      ec2.NewFromConfig(cfg),
 		SSM:      ssm.NewFromConfig(cfg),
 		Lambda:   lambda.NewFromConfig(cfg),
-	}, nil
+	}
+}
+
+// IsAccessDeniedError reports whether err is an AWS authorization/permission denial error.
+func IsAccessDeniedError(err error) bool {
+	return isAPIErrorCode(err, "AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "AuthFailure") ||
+		isErrorMessageContaining(err, "is not authorized to perform", "access denied")
+}
+
+// WrapAccessDeniedError adds actionable permission remediation guidance when err is an access-denied failure.
+func WrapAccessDeniedError(action string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if IsAccessDeniedError(err) {
+		return fmt.Errorf("%s failed because your AWS identity lacks required permissions: %w\nRun `orca-host aws check` to inspect missing permissions or `orca-host aws setup` to update your IAM policy", action, err)
+	}
+	return err
 }
 
 func isAPIErrorCode(err error, codes ...string) bool {

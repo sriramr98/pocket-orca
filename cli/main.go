@@ -19,16 +19,18 @@ import (
 var version = "dev"
 
 type cliDeps struct {
-	getenv        func(string) string
-	stdin         io.Reader
-	stdout        io.Writer
-	stderr        io.Writer
-	runner        installer.CommandRunner
-	newFlyClient  func(token string) installer.FlyClient
-	newAWSClients func(ctx context.Context, region string) (awsinstaller.Clients, error)
-	configPath    string
-	homeDir       string
-	workDir       string
+	getenv              func(string) string
+	stdin               io.Reader
+	stdout              io.Writer
+	stderr              io.Writer
+	runner              installer.CommandRunner
+	newFlyClient        func(token string) installer.FlyClient
+	newAWSClients       func(ctx context.Context, region, profile string) (awsinstaller.Clients, error)
+	newAWSStaticClients func(ctx context.Context, region, accessKeyID, secretAccessKey, sessionToken string) (awsinstaller.Clients, error)
+	isTTY               func(io.Reader, io.Writer) bool
+	configPath          string
+	homeDir             string
+	workDir             string
 }
 
 func main() {
@@ -71,6 +73,7 @@ func newRootCmd(deps cliDeps) *cobra.Command {
 	root.AddCommand(
 		newInitCmd(deps),
 		newDeployCmd(deps),
+		newAWSCmd(deps),
 		newPairCmd(deps),
 		newStatusCmd(deps),
 		newWakeCmd(deps),
@@ -146,9 +149,41 @@ func registerNameFlagCompletion(cmd *cobra.Command, deps cliDeps) {
 	_ = cmd.RegisterFlagCompletionFunc("name", completeInstallationNames(deps))
 }
 
-func buildAWSClients(ctx context.Context, region string, deps cliDeps) (awsinstaller.Clients, error) {
+func buildAWSClients(ctx context.Context, region, profile string, deps cliDeps) (awsinstaller.Clients, error) {
+	var (
+		clients awsinstaller.Clients
+		err     error
+	)
 	if deps.newAWSClients != nil {
-		return deps.newAWSClients(ctx, region)
+		clients, err = deps.newAWSClients(ctx, region, profile)
+	} else {
+		clients, err = awsinstaller.NewAWSClientsWithProfile(ctx, region, profile)
 	}
-	return awsinstaller.NewAWSClients(ctx, region)
+	if err != nil {
+		return awsinstaller.Clients{}, awsinstaller.ClassifyCredentialError(err)
+	}
+	return clients, nil
+}
+
+func buildAWSStaticClients(ctx context.Context, region, accessKeyID, secretAccessKey, sessionToken string, deps cliDeps) (awsinstaller.Clients, error) {
+	var (
+		clients awsinstaller.Clients
+		err     error
+	)
+	if deps.newAWSStaticClients != nil {
+		clients, err = deps.newAWSStaticClients(ctx, region, accessKeyID, secretAccessKey, sessionToken)
+	} else {
+		clients, err = awsinstaller.NewAWSClientsWithStaticCredentials(ctx, region, accessKeyID, secretAccessKey, sessionToken)
+	}
+	if err != nil {
+		return awsinstaller.Clients{}, awsinstaller.ClassifyCredentialError(err)
+	}
+	return clients, nil
+}
+
+func checkIsTTY(in io.Reader, out io.Writer, deps cliDeps) bool {
+	if deps.isTTY != nil {
+		return deps.isTTY(in, out)
+	}
+	return isInteractiveTTY(in, out)
 }

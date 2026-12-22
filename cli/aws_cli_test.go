@@ -39,7 +39,11 @@ func (e cliFakeAPIError) ErrorFault() smithy.ErrorFault { return smithy.FaultCli
 type cliFakeSTS struct{}
 
 func (cliFakeSTS) GetCallerIdentity(_ context.Context, _ *sts.GetCallerIdentityInput, _ ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error) {
-	return &sts.GetCallerIdentityOutput{Account: awsclient.String("111122223333")}, nil
+	return &sts.GetCallerIdentityOutput{
+		Account: awsclient.String("111122223333"),
+		Arn:     awsclient.String("arn:aws:iam::111122223333:user/cli-test"),
+		UserId:  awsclient.String("AIDACLITEST"),
+	}, nil
 }
 
 type cliFakeIAM struct {
@@ -111,6 +115,56 @@ func (f *cliFakeIAM) RemoveRoleFromInstanceProfile(_ context.Context, in *iam.Re
 func (f *cliFakeIAM) DeleteInstanceProfile(_ context.Context, in *iam.DeleteInstanceProfileInput, _ ...func(*iam.Options)) (*iam.DeleteInstanceProfileOutput, error) {
 	delete(f.profiles, awsclient.ToString(in.InstanceProfileName))
 	return &iam.DeleteInstanceProfileOutput{}, nil
+}
+func (f *cliFakeIAM) SimulatePrincipalPolicy(_ context.Context, in *iam.SimulatePrincipalPolicyInput, _ ...func(*iam.Options)) (*iam.SimulatePrincipalPolicyOutput, error) {
+	var results []iamtypes.EvaluationResult
+	for _, action := range in.ActionNames {
+		actionCopy := action
+		results = append(results, iamtypes.EvaluationResult{
+			EvalActionName: &actionCopy,
+			EvalDecision:   iamtypes.PolicyEvaluationDecisionTypeAllowed,
+		})
+	}
+	return &iam.SimulatePrincipalPolicyOutput{EvaluationResults: results}, nil
+}
+func (f *cliFakeIAM) GetUser(_ context.Context, in *iam.GetUserInput, _ ...func(*iam.Options)) (*iam.GetUserOutput, error) {
+	return nil, cliFakeAPIError{code: "NoSuchEntity"}
+}
+func (f *cliFakeIAM) CreateUser(_ context.Context, in *iam.CreateUserInput, _ ...func(*iam.Options)) (*iam.CreateUserOutput, error) {
+	n := awsclient.ToString(in.UserName)
+	return &iam.CreateUserOutput{User: &iamtypes.User{UserName: awsclient.String(n), Arn: awsclient.String("arn:aws:iam::111122223333:user/" + n)}}, nil
+}
+func (f *cliFakeIAM) GetPolicy(_ context.Context, _ *iam.GetPolicyInput, _ ...func(*iam.Options)) (*iam.GetPolicyOutput, error) {
+	return nil, cliFakeAPIError{code: "NoSuchEntity"}
+}
+func (f *cliFakeIAM) CreatePolicy(_ context.Context, in *iam.CreatePolicyInput, _ ...func(*iam.Options)) (*iam.CreatePolicyOutput, error) {
+	n := awsclient.ToString(in.PolicyName)
+	return &iam.CreatePolicyOutput{Policy: &iamtypes.Policy{PolicyName: awsclient.String(n), Arn: awsclient.String("arn:aws:iam::111122223333:policy/" + n)}}, nil
+}
+func (f *cliFakeIAM) ListPolicyVersions(_ context.Context, _ *iam.ListPolicyVersionsInput, _ ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error) {
+	return &iam.ListPolicyVersionsOutput{}, nil
+}
+func (f *cliFakeIAM) CreatePolicyVersion(_ context.Context, _ *iam.CreatePolicyVersionInput, _ ...func(*iam.Options)) (*iam.CreatePolicyVersionOutput, error) {
+	return &iam.CreatePolicyVersionOutput{}, nil
+}
+func (f *cliFakeIAM) DeletePolicyVersion(_ context.Context, _ *iam.DeletePolicyVersionInput, _ ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error) {
+	return &iam.DeletePolicyVersionOutput{}, nil
+}
+func (f *cliFakeIAM) AttachUserPolicy(_ context.Context, _ *iam.AttachUserPolicyInput, _ ...func(*iam.Options)) (*iam.AttachUserPolicyOutput, error) {
+	return &iam.AttachUserPolicyOutput{}, nil
+}
+func (f *cliFakeIAM) ListAccessKeys(_ context.Context, _ *iam.ListAccessKeysInput, _ ...func(*iam.Options)) (*iam.ListAccessKeysOutput, error) {
+	return &iam.ListAccessKeysOutput{}, nil
+}
+func (f *cliFakeIAM) CreateAccessKey(_ context.Context, in *iam.CreateAccessKeyInput, _ ...func(*iam.Options)) (*iam.CreateAccessKeyOutput, error) {
+	n := awsclient.ToString(in.UserName)
+	return &iam.CreateAccessKeyOutput{
+		AccessKey: &iamtypes.AccessKey{
+			UserName:        awsclient.String(n),
+			AccessKeyId:     awsclient.String("AKIACLITEST123456789"),
+			SecretAccessKey: awsclient.String("cli-secret-test-value"),
+		},
+	}, nil
 }
 
 type cliFakeDynamo struct {
@@ -365,23 +419,30 @@ func TestAWSDeployLifecycleSSHListAndDestroy(t *testing.T) {
 		Lambda:   lambdaMock,
 	}
 
+	home := t.TempDir()
 	runner := &fakeRunner{}
+	var seenProfiles []string
 	var out bytes.Buffer
 	deps := cliDeps{
-		getenv:        func(k string) string { return "" },
-		stdin:         strings.NewReader(""),
-		stdout:        &out,
-		stderr:        &out,
-		runner:        runner,
-		newAWSClients: func(context.Context, string) (awsinstaller.Clients, error) { return clients, nil },
-		configPath:    cfgPath,
-		workDir:       t.TempDir(),
+		getenv: func(k string) string { return "" },
+		stdin:  strings.NewReader(""),
+		stdout: &out,
+		stderr: &out,
+		runner: runner,
+		newAWSClients: func(_ context.Context, _ string, profile string) (awsinstaller.Clients, error) {
+			seenProfiles = append(seenProfiles, profile)
+			return clients, nil
+		},
+		configPath: cfgPath,
+		homeDir:    home,
+		workDir:    t.TempDir(),
 	}
 
-	// 1. Deploy AWS installation.
+	// 1. Deploy AWS installation with explicit --aws-profile.
 	if err := runCLI(context.Background(), []string{
 		"deploy",
 		"--provider", "aws",
+		"--aws-profile", "hosted-orca",
 		"--name", "myaws",
 		"--region", "ap-south-1",
 		"--controller-zip", zipPath,
@@ -398,8 +459,11 @@ func TestAWSDeployLifecycleSSHListAndDestroy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve myaws: %v", err)
 	}
-	if inst.EffectiveProvider() != "aws" || inst.HostID != "i-cli1" || inst.HostVolumeID != "vol-cli1" || inst.Region != "ap-south-1" {
+	if inst.EffectiveProvider() != "aws" || inst.AWSProfile != "hosted-orca" || inst.HostID != "i-cli1" || inst.HostVolumeID != "vol-cli1" || inst.Region != "ap-south-1" {
 		t.Fatalf("unexpected saved AWS installation: %+v", inst)
+	}
+	if len(seenProfiles) == 0 || seenProfiles[0] != "hosted-orca" {
+		t.Fatalf("expected profile hosted-orca passed to AWS client builder, got %v", seenProfiles)
 	}
 
 	// Reject provider switch on existing installation.
@@ -456,7 +520,8 @@ func TestAWSDeployLifecycleSSHListAndDestroy(t *testing.T) {
 		t.Fatalf("interactive ssh failed: %v", err)
 	}
 	if len(runner.calls) != 1 || runner.calls[0].Name != "aws" ||
-		!strings.Contains(strings.Join(runner.calls[0].Args, " "), "ssm start-session --target i-cli1 --region ap-south-1") {
+		!strings.Contains(strings.Join(runner.calls[0].Args, " "), "ssm start-session --target i-cli1 --region ap-south-1") ||
+		!strings.Contains(strings.Join(runner.calls[0].Args, " "), "--profile hosted-orca") {
 		t.Fatalf("unexpected interactive ssh invocation: %+v", runner.calls)
 	}
 
@@ -482,6 +547,7 @@ func TestDeployRejectsARM64InstanceTypeOnAWS(t *testing.T) {
 		stdout:     &bytes.Buffer{},
 		stderr:     &bytes.Buffer{},
 		configPath: filepath.Join(t.TempDir(), "config.json"),
+		homeDir:    t.TempDir(),
 		workDir:    t.TempDir(),
 	}
 	err := runCLI(context.Background(), []string{

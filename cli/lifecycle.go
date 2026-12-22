@@ -33,7 +33,8 @@ func newPairCmd(deps cliDeps) *cobra.Command {
 				return err
 			}
 			if inst.EffectiveProvider() == "aws" {
-				clients, err := buildAWSClients(cmd.Context(), inst.Region, deps)
+				profile := awsinstaller.ResolveDefaultAWSProfile("", inst.AWSProfile, deps.homeDir, deps.getenv)
+				clients, err := buildAWSClients(cmd.Context(), inst.Region, profile, deps)
 				if err != nil {
 					return err
 				}
@@ -86,7 +87,8 @@ func newStatusCmd(deps cliDeps) *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			if inst.EffectiveProvider() == "aws" {
-				clients, err := buildAWSClients(cmd.Context(), inst.Region, deps)
+				profile := awsinstaller.ResolveDefaultAWSProfile("", inst.AWSProfile, deps.homeDir, deps.getenv)
+				clients, err := buildAWSClients(cmd.Context(), inst.Region, profile, deps)
 				if err != nil {
 					return err
 				}
@@ -158,7 +160,8 @@ func newWakeCmd(deps cliDeps) *cobra.Command {
 				return err
 			}
 			if inst.EffectiveProvider() == "aws" {
-				clients, err := buildAWSClients(ctx, inst.Region, deps)
+				profile := awsinstaller.ResolveDefaultAWSProfile("", inst.AWSProfile, deps.homeDir, deps.getenv)
+				clients, err := buildAWSClients(ctx, inst.Region, profile, deps)
 				if err != nil {
 					return err
 				}
@@ -212,7 +215,8 @@ func newStopCmd(deps cliDeps) *cobra.Command {
 				return err
 			}
 			if inst.EffectiveProvider() == "aws" {
-				clients, err := buildAWSClients(ctx, inst.Region, deps)
+				profile := awsinstaller.ResolveDefaultAWSProfile("", inst.AWSProfile, deps.homeDir, deps.getenv)
+				clients, err := buildAWSClients(ctx, inst.Region, profile, deps)
 				if err != nil {
 					return err
 				}
@@ -266,8 +270,9 @@ func newSSHCmd(deps cliDeps) *cobra.Command {
 			}
 
 			if inst.EffectiveProvider() == "aws" {
+				profile := awsinstaller.ResolveDefaultAWSProfile("", inst.AWSProfile, deps.homeDir, deps.getenv)
 				if len(args) > 0 {
-					clients, err := buildAWSClients(cmd.Context(), inst.Region, deps)
+					clients, err := buildAWSClients(cmd.Context(), inst.Region, profile, deps)
 					if err != nil {
 						return err
 					}
@@ -294,15 +299,19 @@ func newSSHCmd(deps cliDeps) *cobra.Command {
 					return nil
 				}
 
+				ssmArgs := []string{
+					"ssm", "start-session",
+					"--target", inst.HostID,
+					"--region", inst.Region,
+					"--document-name", "AWS-StartInteractiveCommand",
+					"--parameters", `command="sudo docker exec -it orca-host sh -l"`,
+				}
+				if profile != "" {
+					ssmArgs = append(ssmArgs, "--profile", profile)
+				}
 				_, stderr, err := deps.runner.Run(cmd.Context(), installer.CommandSpec{
-					Name: "aws",
-					Args: []string{
-						"ssm", "start-session",
-						"--target", inst.HostID,
-						"--region", inst.Region,
-						"--document-name", "AWS-StartInteractiveCommand",
-						"--parameters", `command="sudo docker exec -it orca-host sh -l"`,
-					},
+					Name:        "aws",
+					Args:        ssmArgs,
 					Stdin:       cmd.InOrStdin(),
 					Stdout:      cmd.OutOrStdout(),
 					Stderr:      cmd.ErrOrStderr(),
@@ -383,7 +392,8 @@ func newDestroyCmd(deps cliDeps) *cobra.Command {
 					}
 				}
 
-				clients, err := buildAWSClients(cmd.Context(), inst.Region, deps)
+				profile := awsinstaller.ResolveDefaultAWSProfile("", inst.AWSProfile, deps.homeDir, deps.getenv)
+				clients, err := buildAWSClients(cmd.Context(), inst.Region, profile, deps)
 				if err != nil {
 					return err
 				}

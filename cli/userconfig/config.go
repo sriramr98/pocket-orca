@@ -27,6 +27,7 @@ type Installation struct {
 	HostID              string `json:"host_id,omitempty"`
 	HostVolumeID        string `json:"host_volume_id,omitempty"`
 	AWSAccountID        string `json:"aws_account_id,omitempty"`
+	AWSProfile          string `json:"aws_profile,omitempty"`
 	AWSLambdaFunction   string `json:"aws_lambda_function,omitempty"`
 	AWSDynamoTable      string `json:"aws_dynamodb_table,omitempty"`
 	AWSLaunchTemplateID string `json:"aws_launch_template_id,omitempty"`

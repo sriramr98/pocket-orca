@@ -193,7 +193,8 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 
 	idOut, err := deps.Clients.STS.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
-		return SetupResult{}, fmt.Errorf("verify AWS credentials (sts:GetCallerIdentity): %w", err)
+		classified := ClassifyCredentialError(err)
+		return SetupResult{}, WrapAccessDeniedError("verify AWS credentials (sts:GetCallerIdentity)", fmt.Errorf("verify AWS credentials (sts:GetCallerIdentity): %w", classified))
 	}
 	accountID := awsclient.ToString(idOut.Account)
 	if accountID == "" {
@@ -226,42 +227,42 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 	fmt.Fprintf(out, "Provisioning AWS Installation %s in %s (account %s)...\n", instName, region, accountID)
 
 	if err := ensureDynamoTable(ctx, deps.Clients.DynamoDB, tableName, instName, pollInterval, pollTimeout); err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("create DynamoDB state table "+tableName, err)
 	}
 	if err := ensureHostIAM(ctx, deps.Clients.IAM, instName, hostRoleName, hostProfileName); err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("configure Host IAM role and profile", err)
 	}
 	sgID, err := ensureSecurityGroup(ctx, deps.Clients.EC2, instName, sgName)
 	if err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("configure EC2 Security Group", err)
 	}
 	amiID, err := resolveAL2023AMI(ctx, deps.Clients.SSM)
 	if err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("resolve Amazon Linux 2023 AMI parameter", err)
 	}
 	ltID, err := ensureLaunchTemplate(ctx, deps.Clients.EC2, instName, ltName, amiID, instanceType, sgID, hostProfileName, hostImage)
 	if err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("configure EC2 Launch Template", err)
 	}
 
 	hostID, volumeID, err := ensureEC2Host(ctx, deps.Clients.EC2, instName, opts.ExistingHostID, ltID, hostVolumeGB, pollInterval, pollTimeout, retryInterval)
 	if err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("launch EC2 Orca Host", err)
 	}
 	fmt.Fprintf(out, "Orca Host EC2 instance %s is running with Host State volume %s.\n", hostID, volumeID)
 
 	if err := waitForSSMAndContainer(ctx, deps.Clients.SSM, out, hostID, pollInterval, pollTimeout); err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("wait for EC2 SSM session", err)
 	}
 
 	rebuilt, err := provisionToolchainOnHost(ctx, deps.Clients.SSM, out, hostID, hostImage, opts.Manifest, pollInterval, pollTimeout)
 	if err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("provision Orca Host toolchain on EC2", err)
 	}
 
 	controllerRoleARN, err := ensureControllerIAMRole(ctx, deps.Clients.IAM, region, accountID, instName, functionName, tableName, controllerRoleName, hostRoleName)
 	if err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("configure Controller IAM role", err)
 	}
 
 	zipBytes, err := loadOrBuildControllerZip(ctx, deps.Runner, opts.ControllerZipPath, opts.RepoRoot)
@@ -299,7 +300,7 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 		retryInterval,
 	)
 	if err != nil {
-		return SetupResult{}, err
+		return SetupResult{}, WrapAccessDeniedError("deploy Controller Lambda function", err)
 	}
 
 	pairingPayload, err := pairing.FormatPayload(controllerURL, pairingSecret)
@@ -314,13 +315,13 @@ func Run(ctx context.Context, deps Dependencies, opts Options) (SetupResult, err
 	if !opts.SkipHostBootstrap {
 		orcaPairingURL, err = bootstrapAWSHost(ctx, deps.Clients.SSM, out, hostID, hostSecrets, rebuilt, pollInterval, pollTimeout)
 		if err != nil {
-			return SetupResult{}, err
+			return SetupResult{}, WrapAccessDeniedError("bootstrap Orca Host on EC2", err)
 		}
 	}
 
 	if opts.Manifest != nil {
 		if err := applyConfigurationOnHost(ctx, deps.Clients.SSM, out, hostID, opts.Manifest, pollInterval, pollTimeout); err != nil {
-			return SetupResult{}, err
+			return SetupResult{}, WrapAccessDeniedError("apply manifest Configuration on Orca Host", err)
 		}
 	}
 

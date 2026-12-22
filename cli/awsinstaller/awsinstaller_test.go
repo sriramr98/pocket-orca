@@ -203,6 +203,67 @@ func (f *fakeIAM) DeleteInstanceProfile(_ context.Context, in *iam.DeleteInstanc
 	return &iam.DeleteInstanceProfileOutput{}, nil
 }
 
+func (f *fakeIAM) SimulatePrincipalPolicy(_ context.Context, in *iam.SimulatePrincipalPolicyInput, _ ...func(*iam.Options)) (*iam.SimulatePrincipalPolicyOutput, error) {
+	var results []iamtypes.EvaluationResult
+	for _, action := range in.ActionNames {
+		actionCopy := action
+		results = append(results, iamtypes.EvaluationResult{
+			EvalActionName: &actionCopy,
+			EvalDecision:   iamtypes.PolicyEvaluationDecisionTypeAllowed,
+		})
+	}
+	return &iam.SimulatePrincipalPolicyOutput{EvaluationResults: results}, nil
+}
+
+func (f *fakeIAM) GetUser(_ context.Context, in *iam.GetUserInput, _ ...func(*iam.Options)) (*iam.GetUserOutput, error) {
+	return nil, fakeAPIError{code: "NoSuchEntity", message: "missing " + awsclient.ToString(in.UserName)}
+}
+
+func (f *fakeIAM) CreateUser(_ context.Context, in *iam.CreateUserInput, _ ...func(*iam.Options)) (*iam.CreateUserOutput, error) {
+	name := awsclient.ToString(in.UserName)
+	return &iam.CreateUserOutput{User: &iamtypes.User{UserName: awsString(name), Arn: awsString("arn:aws:iam::123456789012:user/" + name)}}, nil
+}
+
+func (f *fakeIAM) GetPolicy(_ context.Context, _ *iam.GetPolicyInput, _ ...func(*iam.Options)) (*iam.GetPolicyOutput, error) {
+	return nil, fakeAPIError{code: "NoSuchEntity", message: "missing"}
+}
+
+func (f *fakeIAM) CreatePolicy(_ context.Context, in *iam.CreatePolicyInput, _ ...func(*iam.Options)) (*iam.CreatePolicyOutput, error) {
+	name := awsclient.ToString(in.PolicyName)
+	return &iam.CreatePolicyOutput{Policy: &iamtypes.Policy{PolicyName: awsString(name), Arn: awsString("arn:aws:iam::123456789012:policy/" + name)}}, nil
+}
+
+func (f *fakeIAM) ListPolicyVersions(_ context.Context, _ *iam.ListPolicyVersionsInput, _ ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error) {
+	return &iam.ListPolicyVersionsOutput{}, nil
+}
+
+func (f *fakeIAM) CreatePolicyVersion(_ context.Context, _ *iam.CreatePolicyVersionInput, _ ...func(*iam.Options)) (*iam.CreatePolicyVersionOutput, error) {
+	return &iam.CreatePolicyVersionOutput{}, nil
+}
+
+func (f *fakeIAM) DeletePolicyVersion(_ context.Context, _ *iam.DeletePolicyVersionInput, _ ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error) {
+	return &iam.DeletePolicyVersionOutput{}, nil
+}
+
+func (f *fakeIAM) AttachUserPolicy(_ context.Context, _ *iam.AttachUserPolicyInput, _ ...func(*iam.Options)) (*iam.AttachUserPolicyOutput, error) {
+	return &iam.AttachUserPolicyOutput{}, nil
+}
+
+func (f *fakeIAM) ListAccessKeys(_ context.Context, _ *iam.ListAccessKeysInput, _ ...func(*iam.Options)) (*iam.ListAccessKeysOutput, error) {
+	return &iam.ListAccessKeysOutput{}, nil
+}
+
+func (f *fakeIAM) CreateAccessKey(_ context.Context, in *iam.CreateAccessKeyInput, _ ...func(*iam.Options)) (*iam.CreateAccessKeyOutput, error) {
+	name := awsclient.ToString(in.UserName)
+	return &iam.CreateAccessKeyOutput{
+		AccessKey: &iamtypes.AccessKey{
+			UserName:        awsString(name),
+			AccessKeyId:     awsString("AKIATESTEXAMPLE12345"),
+			SecretAccessKey: awsString("secret-test-value"),
+		},
+	}, nil
+}
+
 type fakeDynamo struct {
 	tables       map[string]bool
 	deletedOrder *[]string

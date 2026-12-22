@@ -197,6 +197,7 @@ func TestEffectiveProviderDefaultAndAWSFieldsRoundTrip(t *testing.T) {
 		HostID:              "i-12345",
 		HostVolumeID:        "vol-12345",
 		AWSAccountID:        "123456789012",
+		AWSProfile:          "hosted-orca",
 		AWSLambdaFunction:   "orca-aws-controller",
 		AWSDynamoTable:      "orca-aws-controller-state",
 		AWSLaunchTemplateID: "lt-12345",
@@ -221,7 +222,7 @@ func TestEffectiveProviderDefaultAndAWSFieldsRoundTrip(t *testing.T) {
 	if inst.EffectiveProvider() != "aws" {
 		t.Fatalf("EffectiveProvider = %q, want aws", inst.EffectiveProvider())
 	}
-	if inst.HostID != "i-12345" || inst.HostVolumeID != "vol-12345" || inst.AWSLaunchTemplateID != "lt-12345" || inst.AWSHostProfile != "orca-aws-host-profile" {
+	if inst.HostID != "i-12345" || inst.HostVolumeID != "vol-12345" || inst.AWSLaunchTemplateID != "lt-12345" || inst.AWSHostProfile != "orca-aws-host-profile" || inst.AWSProfile != "hosted-orca" {
 		t.Fatalf("unexpected AWS installation round-trip: %+v", inst)
 	}
 }

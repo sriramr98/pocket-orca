@@ -14,7 +14,7 @@ Hosted Orca lets one user run persistent coding agents and **Orca Workspaces** o
 - Go `1.27+`
 - Flutter SDK (for installing the **Lifecycle App** over USB debugging)
 - For Fly.io: [flyctl](https://fly.io/docs/flyctl/install/) installed and signed in (`fly auth login`)
-- For AWS: configured AWS credentials (`aws configure` or standard AWS environment variables), plus `aws` CLI and Session Manager plugin for interactive `orca-host ssh` (non-interactive `orca-host ssh <command>` uses AWS SSM directly)
+- For AWS: an AWS account (run `orca-host aws setup` to save access keys in the separate `hosted-orca` profile without changing `[default]`), plus `aws` CLI and Session Manager plugin for interactive `orca-host ssh` (non-interactive `orca-host ssh <command>` calls AWS SSM directly)
 
 ## Host Manifest
 
@@ -68,11 +68,19 @@ go run . init
 go run . deploy
 ```
 
-To deploy to AWS instead of Fly.io:
+To deploy to AWS instead of Fly.io, first set up AWS credentials and check IAM permissions (this saves keys in the separate `hosted-orca` profile so `[default]` stays unchanged):
 
 ```sh
+cd cli
+go run . aws setup
+go run . aws check --region ap-south-1
 go run . deploy --provider aws --region ap-south-1 --instance-type t3.medium
 ```
+
+- `aws setup` guides you through three options: upload the CloudFormation template ([docs/aws/deployer-iam.yaml](./docs/aws/deployer-iam.yaml)) in the AWS Console, create the `hosted-orca-deployer` IAM user from an existing admin profile (`--method provision`), or paste IAM access keys.
+- `aws check` verifies active AWS credentials and checks all required IAM permissions before deploy.
+- `aws policy --region ap-south-1` prints the minimal IAM policy JSON, and `aws template` prints the CloudFormation template YAML.
+- Pass `--aws-profile <name>` to `deploy` to select a custom AWS profile. If you omit `--aws-profile`, `deploy` uses the saved **Installation** profile, the `hosted-orca` profile if it exists, or the standard AWS credential chain.
 
 - On AWS, the **Lifecycle Controller** deploys as an `arm64` Lambda function with a public Function URL and a DynamoDB state table (`<name>-controller-state`). The **Orca Host** runs on an `x86_64` EC2 instance with an encrypted `gp3` EBS volume (20 GB by default) and zero open inbound ports. When you **Stop** the **Orca Host**, EC2 compute charges stop and only EBS storage remains.
 - On AWS, `orca-host ssh "<command>"` runs inside the `orca-host` container over AWS SSM. Interactive `orca-host ssh` opens an interactive SSM session (`aws ssm start-session`).
@@ -129,5 +137,6 @@ You can also run each suite directly:
 
 - [GLOSSARY.md](./GLOSSARY.md) — Canonical domain terms.
 - [docs/host-manifest.md](./docs/host-manifest.md) — Complete `host.yaml` property reference.
+- [docs/aws/deployer-iam.yaml](./docs/aws/deployer-iam.yaml) — CloudFormation template that creates the AWS deployer IAM user and minimal IAM policy.
 - [docs/adr/](./docs/adr/) — Architecture decisions (`0001`–`0008`).
 - [docs/research/](./docs/research/) — Verified platform research (Fly.io, Orca Linux, Flutter, GitHub).

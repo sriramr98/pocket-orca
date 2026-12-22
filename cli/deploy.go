@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 type deployFlags struct {
 	name          string
 	provider      string
+	awsProfile    string
 	org           string
 	region        string
 	instanceType  string
@@ -49,6 +51,7 @@ func newDeployCmd(deps cliDeps) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVarP(&flags.name, "name", "n", "", "Installation name (auto-generated if omitted on first deploy)")
 	f.StringVar(&flags.provider, "provider", "", "Host Provider: fly or aws (default fly)")
+	f.StringVar(&flags.awsProfile, "aws-profile", "", "AWS profile name (defaults to saved profile, hosted-orca if present, or AWS default chain)")
 	f.StringVar(&flags.org, "org", "", "Fly organization slug (default personal)")
 	f.StringVar(&flags.region, "region", "", "Provider region (Fly: sin or bom; AWS: e.g. ap-south-1, us-east-1)")
 	f.StringVar(&flags.instanceType, "instance-type", "", "AWS EC2 x86_64 instance type (default t3.medium)")
@@ -74,7 +77,7 @@ func runDeployCmd(cmd *cobra.Command, flags deployFlags, deps cliDeps) error {
 	}
 
 	manifestCandidate := resolveInputManifestPath(flags.manifestPath, deps)
-	inst, err := resolveOrCreateInstallation(cfg, flags, manifestCandidate, deps.getenv)
+	inst, err := resolveOrCreateInstallation(cfg, flags, manifestCandidate, deps.homeDir, deps.getenv)
 	if err != nil {
 		return err
 	}
@@ -175,9 +178,51 @@ func runAWSDeploy(
 	deps cliDeps,
 ) error {
 	ctx := cmd.Context()
-	awsClients, err := buildAWSClients(ctx, inst.Region, deps)
-	if err != nil {
-		return err
+	out := cmd.OutOrStdout()
+	awsClients, report, preflightErr := checkAWSDeployPreflight(ctx, inst.Region, inst.AWSProfile, deps)
+	if preflightErr != nil {
+		switch {
+		case errors.Is(preflightErr, awsinstaller.ErrNoCredentials):
+			if !checkIsTTY(cmd.InOrStdin(), out, deps) {
+				return fmt.Errorf("%w for profile %s; run `orca-host aws setup` (or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)",
+					preflightErr, displayProfileName(inst.AWSProfile))
+			}
+			prompter := selectPrompter(cmd.InOrStdin(), out)
+			setupNow, confirmErr := prompter.Confirm(
+				fmt.Sprintf("No AWS credentials found for profile %s. Set up AWS access now?", displayProfileName(inst.AWSProfile)),
+				"",
+				true,
+			)
+			if confirmErr != nil {
+				return confirmErr
+			}
+			if !setupNow {
+				return fmt.Errorf("%w; run `orca-host aws setup` to configure credentials", preflightErr)
+			}
+			setupProfile, setupErr := runAWSSetupFlowWithPrompter(ctx, awsSetupOptions{
+				Profile: firstNonEmpty(inst.AWSProfile, awsinstaller.DefaultProfileName),
+				Region:  inst.Region,
+			}, deps, prompter, true, out)
+			if setupErr != nil {
+				return setupErr
+			}
+			inst.AWSProfile = setupProfile
+			var rebuildErr error
+			awsClients, rebuildErr = buildAWSClients(ctx, inst.Region, inst.AWSProfile, deps)
+			if rebuildErr != nil {
+				return rebuildErr
+			}
+		case errors.Is(preflightErr, awsinstaller.ErrMissingPermissions):
+			printPreflightMissing(cmd.ErrOrStderr(), report)
+			return fmt.Errorf("%w (run `orca-host aws check --profile %s --region %s` or `orca-host aws policy --region %s`)",
+				preflightErr, firstNonEmpty(inst.AWSProfile, awsinstaller.DefaultProfileName), inst.Region, inst.Region)
+		default:
+			return preflightErr
+		}
+	} else {
+		for _, warn := range report.Warnings {
+			fmt.Fprintf(out, "Warning: %s\n", warn)
+		}
 	}
 
 	cwd := resolveWorkDir(deps)
@@ -234,7 +279,6 @@ func runAWSDeploy(
 		return err
 	}
 
-	out := cmd.OutOrStdout()
 	fmt.Fprintln(out, "Setup complete.")
 	fmt.Fprintf(out, "Installation:         %s (saved in %s)\n", inst.Name, cfgPath)
 	fmt.Fprintf(out, "Lifecycle Controller: %s (%s)\n", result.ControllerApp, result.ControllerURL)
@@ -242,10 +286,20 @@ func runAWSDeploy(
 	return nil
 }
 
+func checkAWSDeployPreflight(ctx context.Context, region, profile string, deps cliDeps) (awsinstaller.Clients, awsinstaller.PreflightReport, error) {
+	clients, err := buildAWSClients(ctx, region, profile, deps)
+	if err != nil {
+		return awsinstaller.Clients{}, awsinstaller.PreflightReport{}, err
+	}
+	report, checkErr := awsinstaller.CheckPermissions(ctx, clients, region)
+	return clients, report, checkErr
+}
+
 func resolveOrCreateInstallation(
 	cfg userconfig.Config,
 	flags deployFlags,
 	manifestCandidate string,
+	homeDir string,
 	getenv func(string) string,
 ) (userconfig.Installation, error) {
 	inst, isExisting := resolveTargetForDeploy(cfg, flags.name, manifestCandidate)
@@ -318,6 +372,7 @@ func resolveOrCreateInstallation(
 		if inst.HostVolumeSizeGB <= 0 {
 			return userconfig.Installation{}, errors.New("Orca Host EBS volume size must be greater than 0 GB")
 		}
+		inst.AWSProfile = awsinstaller.ResolveDefaultAWSProfile(flags.awsProfile, inst.AWSProfile, homeDir, getenv)
 		return inst, nil
 	}
 

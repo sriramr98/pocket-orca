@@ -53,7 +53,7 @@ func HostStatus(ctx context.Context, client EC2API, hostID string) (string, erro
 		if isAPIErrorCode(err, "InvalidInstanceID.NotFound") {
 			return "missing", nil
 		}
-		return "", fmt.Errorf("describe EC2 instance %s: %w", trimmed, err)
+		return "", WrapAccessDeniedError("read EC2 Orca Host status", fmt.Errorf("describe EC2 instance %s: %w", trimmed, err))
 	}
 	for _, res := range out.Reservations {
 		for _, inst := range res.Instances {
@@ -100,7 +100,7 @@ func WakeHost(ctx context.Context, client EC2API, hostID string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("start EC2 Orca Host %s: %w", trimmed, err)
+	return WrapAccessDeniedError("wake EC2 Orca Host "+trimmed, fmt.Errorf("start EC2 Orca Host %s: %w", trimmed, err))
 }
 
 // StopHost stops the EC2 Orca Host instance identified by hostID.
@@ -124,7 +124,7 @@ func StopHost(ctx context.Context, client EC2API, hostID string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("stop EC2 Orca Host %s: %w", trimmed, err)
+	return WrapAccessDeniedError("stop EC2 Orca Host "+trimmed, fmt.Errorf("stop EC2 Orca Host %s: %w", trimmed, err))
 }
 
 // RotateControllerPairing generates a new one-time Controller Pairing code and
@@ -156,7 +156,7 @@ func RotateControllerPairing(
 		FunctionName: awsString(fn),
 	})
 	if err != nil {
-		return fmt.Errorf("read Lambda configuration %s: %w", fn, err)
+		return WrapAccessDeniedError("read Lambda configuration "+fn, fmt.Errorf("read Lambda configuration %s: %w", fn, err))
 	}
 
 	envVars := map[string]string{}
@@ -173,7 +173,7 @@ func RotateControllerPairing(
 			Variables: envVars,
 		},
 	}); err != nil {
-		return fmt.Errorf("update Controller Pairing secret on Lambda %s: %w", fn, err)
+		return WrapAccessDeniedError("update Controller Pairing secret on Lambda "+fn, fmt.Errorf("update Controller Pairing secret on Lambda %s: %w", fn, err))
 	}
 	if err := waitForLambdaReady(ctx, client, fn, time.Second, 60*time.Second); err != nil {
 		return err
@@ -184,7 +184,7 @@ func RotateControllerPairing(
 			FunctionName: awsString(fn),
 		})
 		if err != nil {
-			return fmt.Errorf("read Lambda Function URL %s: %w", fn, err)
+			return WrapAccessDeniedError("read Lambda Function URL "+fn, fmt.Errorf("read Lambda Function URL %s: %w", fn, err))
 		}
 		controllerURL = strings.TrimRight(strings.TrimSpace(awsclient.ToString(urlOut.FunctionUrl)), "/")
 	}
@@ -240,7 +240,7 @@ func RunHostShellCommand(
 		},
 	})
 	if err != nil {
-		return "", "", -1, fmt.Errorf("ssm send command: %w", err)
+		return "", "", -1, WrapAccessDeniedError("run SSM command on EC2 Orca Host "+trimmedHost, fmt.Errorf("ssm send command: %w", err))
 	}
 	if sendOut == nil || sendOut.Command == nil || awsclient.ToString(sendOut.Command.CommandId) == "" {
 		return "", "", -1, errors.New("ssm send command returned empty command ID")
@@ -255,7 +255,7 @@ func RunHostShellCommand(
 		})
 		if err != nil {
 			if !isAPIErrorCode(err, "InvocationDoesNotExist") {
-				return "", "", -1, fmt.Errorf("ssm get command invocation: %w", err)
+				return "", "", -1, WrapAccessDeniedError("read SSM command result on EC2 Orca Host "+trimmedHost, fmt.Errorf("ssm get command invocation: %w", err))
 			}
 		} else {
 			switch inv.Status {
@@ -300,12 +300,12 @@ func Destroy(ctx context.Context, clients Clients, target DestroyTarget) error {
 		if _, err := clients.Lambda.DeleteFunctionUrlConfig(ctx, &lambda.DeleteFunctionUrlConfigInput{
 			FunctionName: awsString(target.LambdaFunction),
 		}); err != nil && !isAPIErrorCode(err, "ResourceNotFoundException") {
-			return fmt.Errorf("delete Lambda Function URL %s: %w", target.LambdaFunction, err)
+			return WrapAccessDeniedError("destroy AWS resources", fmt.Errorf("delete Lambda Function URL %s: %w", target.LambdaFunction, err))
 		}
 		if _, err := clients.Lambda.DeleteFunction(ctx, &lambda.DeleteFunctionInput{
 			FunctionName: awsString(target.LambdaFunction),
 		}); err != nil && !isAPIErrorCode(err, "ResourceNotFoundException") {
-			return fmt.Errorf("delete Lambda function %s: %w", target.LambdaFunction, err)
+			return WrapAccessDeniedError("destroy AWS resources", fmt.Errorf("delete Lambda function %s: %w", target.LambdaFunction, err))
 		}
 	}
 
@@ -313,7 +313,7 @@ func Destroy(ctx context.Context, clients Clients, target DestroyTarget) error {
 		if _, err := clients.DynamoDB.DeleteTable(ctx, &dynamodb.DeleteTableInput{
 			TableName: awsString(target.DynamoTable),
 		}); err != nil && !isAPIErrorCode(err, "ResourceNotFoundException") {
-			return fmt.Errorf("delete DynamoDB table %s: %w", target.DynamoTable, err)
+			return WrapAccessDeniedError("destroy AWS resources", fmt.Errorf("delete DynamoDB table %s: %w", target.DynamoTable, err))
 		}
 	}
 
@@ -322,20 +322,20 @@ func Destroy(ctx context.Context, clients Clients, target DestroyTarget) error {
 			if _, err := clients.EC2.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
 				InstanceIds: []string{target.HostID},
 			}); err != nil && !isAPIErrorCode(err, "InvalidInstanceID.NotFound") {
-				return fmt.Errorf("terminate EC2 instance %s: %w", target.HostID, err)
+				return WrapAccessDeniedError("destroy AWS resources", fmt.Errorf("terminate EC2 instance %s: %w", target.HostID, err))
 			}
 		}
 
 		if target.HostVolumeID != "" {
 			gone, err := waitForEBSVolumeDetached(ctx, clients.EC2, target.HostVolumeID, pollInterval, pollTimeout)
 			if err != nil {
-				return err
+				return WrapAccessDeniedError("destroy AWS resources", err)
 			}
 			if !gone {
 				if _, err := clients.EC2.DeleteVolume(ctx, &ec2.DeleteVolumeInput{
 					VolumeId: awsString(target.HostVolumeID),
 				}); err != nil && !isAPIErrorCode(err, "InvalidVolume.NotFound") {
-					return fmt.Errorf("delete EBS volume %s: %w", target.HostVolumeID, err)
+					return WrapAccessDeniedError("destroy AWS resources", fmt.Errorf("delete EBS volume %s: %w", target.HostVolumeID, err))
 				}
 			}
 		}
@@ -344,13 +344,13 @@ func Destroy(ctx context.Context, clients Clients, target DestroyTarget) error {
 			if _, err := clients.EC2.DeleteLaunchTemplate(ctx, &ec2.DeleteLaunchTemplateInput{
 				LaunchTemplateId: awsString(target.LaunchTemplateID),
 			}); err != nil && !isAPIErrorCode(err, "InvalidLaunchTemplateId.NotFoundException", "InvalidLaunchTemplateName.NotFoundException") {
-				return fmt.Errorf("delete launch template %s: %w", target.LaunchTemplateID, err)
+				return WrapAccessDeniedError("destroy AWS resources", fmt.Errorf("delete launch template %s: %w", target.LaunchTemplateID, err))
 			}
 		}
 
 		if target.SecurityGroupID != "" {
 			if err := deleteSecurityGroupWithRetry(ctx, clients.EC2, target.SecurityGroupID, pollInterval, pollTimeout); err != nil {
-				return err
+				return WrapAccessDeniedError("destroy AWS resources", err)
 			}
 		}
 	}
@@ -358,17 +358,17 @@ func Destroy(ctx context.Context, clients Clients, target DestroyTarget) error {
 	if clients.IAM != nil {
 		if target.ControllerRole != "" {
 			if err := deleteIAMRole(ctx, clients.IAM, target.ControllerRole); err != nil {
-				return err
+				return WrapAccessDeniedError("destroy AWS resources", err)
 			}
 		}
 		if target.HostProfile != "" {
 			if err := deleteIAMInstanceProfile(ctx, clients.IAM, target.HostProfile); err != nil {
-				return err
+				return WrapAccessDeniedError("destroy AWS resources", err)
 			}
 		}
 		if target.HostRole != "" {
 			if err := deleteIAMRole(ctx, clients.IAM, target.HostRole); err != nil {
-				return err
+				return WrapAccessDeniedError("destroy AWS resources", err)
 			}
 		}
 	}
